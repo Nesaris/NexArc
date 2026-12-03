@@ -4,7 +4,8 @@
 import fs from 'node:fs';
 import { lireConfig } from '../socle/src/index.js';
 
-export const VERSION = '2.8.1';
+// La version est celle de package.json : un seul endroit à changer.
+export const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
 export const SPEC_NEXARC = {
   port: { env: 'PORT', type: 'entier', min: 0, max: 65535, defaut: 8090 },
