@@ -60,7 +60,7 @@ services:
       SOCLE_PROXYS: "{{config.SOCLE_PROXYS}}"
       SOCLE_ORIGINES: "{{config.SOCLE_ORIGINES}}"
       # Gamme de l'interface, choisie dans la page Thème du Hub.
-      SOCLE_THEME: "{{hub.theme}}"
+      SOCLE_THEME: "{{hub.apparence}}"
       SOCLE_DISPOSITION: "{{hub.disposition}}"
       SOCLE_SUPPORT: "{{config.SOCLE_SUPPORT}}"
       # Alertes de sécurité par courriel, si un relais est indiqué.
