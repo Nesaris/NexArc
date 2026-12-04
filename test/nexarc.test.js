@@ -1363,7 +1363,7 @@ test('thème : la page porte la gamme posée par la page Thème du Hub ; SOMA ho
   const x = await lancer(fs.mkdtempSync(path.join(os.tmpdir(), 'nexarc-gamme-')), { SOCLE_THEME: 'console' });
   try { assert.match((await x.client().get('/')).texte, /data-gamme="console"/); } finally { await x.arreter(); }
   const lire = f => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
-  assert.match(lire('deploy/compose.hub.yml'), /^ {6}SOCLE_THEME: "\{\{hub\.theme\}\}"$/m);
+  assert.match(lire('deploy/compose.hub.yml'), /^ {6}SOCLE_THEME: "\{\{hub\.apparence\}\}"$/m);
   assert.match(lire('deploy/compose.hub.yml'), /^ {6}SOCLE_DISPOSITION: "\{\{hub\.disposition\}\}"$/m);
   assert.equal(JSON.parse(lire('hub.json')).minHubVersion, '0.17.0', '{{hub.disposition}} vient avec le Hub 0.17.0');
   // La position du menu : celle du Hub, et le choix de la personne lu avant le rendu.
