@@ -3,7 +3,7 @@
   "manifestVersion": 1,
   "id": "nexarc",
   "name": "NEXARC",
-  "version": "2.8.2",
+  "version": "2.9.0",
   "description": "Le parc sous les yeux : agents d'inventaire, tâches distantes, correctifs, consoles intégrées et réveil des machines — auto-hébergé, sur le socle commun.",
   "icon": "shield",
   "repository": "https://github.com/CodexX64/nexarc",
@@ -60,7 +60,7 @@
       "key": "IMAGE_TAG",
       "label": "Version de l'image",
       "type": "string",
-      "default": "2.8.2",
+      "default": "2.9.0",
       "help": "Étiquette de l'image publiée sur ghcr.io."
     },
     {
@@ -312,6 +312,14 @@
       "type": "string",
       "default": "",
       "advanced": true
+    },
+    {
+      "key": "SOCLE_SUPPORT",
+      "label": "Formulaire pour signaler un problème",
+      "type": "string",
+      "default": "",
+      "advanced": true,
+      "help": "Une adresse https:// : la page Sécurité de chaque compte y renvoie, avec le nom et la version du service. Vide : le Hub pose le sien (Réglages → Signalement), sinon aucun lien."
     }
   ],
   "api": {
