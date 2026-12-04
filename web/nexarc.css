@@ -173,3 +173,17 @@ td.cache-l{white-space:nowrap}
   .installe-liens{flex-direction:column;align-items:stretch}
   .installe-liens .btn{justify-content:center}
 }
+/* L'écran et le terminal d'un poste, en carte dans sa fiche (comme l'écran d'une VM dans ProxLab). */
+.remote-shell.remote-carte{width:auto;height:auto;box-shadow:var(--lift);border-radius:var(--r-carte);overflow:visible}
+.remote-carte>.remote-bar{border-bottom:0;padding:15px 18px 13px;flex-wrap:wrap}
+.remote-carte>.remote-bar h2{font-size:13.5px;font-weight:600}
+.remote-carte .remote-statut{font-family:var(--mono);font-size:11px;color:var(--faint)}
+.remote-outils{display:flex;gap:8px;margin-left:auto;flex-wrap:wrap;align-items:center}
+.remote-carte .remote-panneau{margin:0 18px 12px;border:1px solid var(--hair-soft);border-radius:var(--r-ctl)}
+.remote-frame.vnc-carte,.remote-frame.terminal-carte{flex:none;margin:0 18px 18px;width:auto;height:min(75vh,900px);min-height:320px;border-radius:var(--r-ctl);overflow:hidden}
+.remote-frame.vnc-carte{background:transparent}
+.remote-frame.terminal-carte{background:#0a0a0a;padding:8px}
+.remote-carte.plein{position:fixed;inset:0;z-index:900;border-radius:0;box-shadow:none;background:#000}
+.remote-carte.plein>.remote-bar{padding:10px 14px}
+.remote-carte.plein .remote-frame.vnc-carte,.remote-carte.plein .remote-frame.terminal-carte,.remote-carte:fullscreen .remote-frame.vnc-carte,.remote-carte:fullscreen .remote-frame.terminal-carte{flex:1;margin:0;height:auto;border-radius:0}
+@media (max-width:560px){.remote-frame.vnc-carte,.remote-frame.terminal-carte{margin:0 12px 12px;height:60vh}}

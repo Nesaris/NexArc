@@ -542,7 +542,12 @@ async function pageDetail(ref) {
   const cpuS = spark('s-cpu'), ramS = spark('s-ram'), diskS = spark('s-disk');
   const kv = (k, v) => h('div', { class: 'kv' }, h('span', { class: 'k', text: k }), h('span', { class: 'v', text: v }));
   const isAgent = m.source === 'agent';
-  const onglets = ['info', ...(m.inventory ? ['comp'] : []), ...(isAgent ? ['soft', 'term'] : [])];
+  // Écran et terminal par l'agent : des onglets de la fiche, comme l'écran
+  // d'une VM dans ProxLab (administrateur, prise en main active, canal ouvert).
+  const canal = m.canal || {}, priseOk = isAgent && admin && E.priseEnMain && canal.connecte;
+  const avecEcran = priseOk && canal.ecran?.etat === 'pret', avecShell = priseOk && !!canal.terminal;
+  E.ongletsFiche = new Set([...(avecEcran ? ['ecran'] : []), ...(avecShell ? ['shell'] : [])]);
+  const onglets = ['info', ...(m.inventory ? ['comp'] : []), ...(isAgent ? ['soft', 'term'] : []), ...E.ongletsFiche];
   const paneInfo = h('div', { class: 'dtpane' },
     h('div', { class: 'grille' },
       h('div', { class: 'card' }, h('header', {}, h('h2', { text: 'Informations système' })), h('div', { class: 'cardbody' }, kv('Nom d\'hôte', m.host), kv('Adresse IP', m.ip || '—'), kv('Système', m.os || '—'), ligneParc(m), kv('Dernier contact', m.seen ? ageDe(m.seen) : '—'))),
@@ -551,12 +556,16 @@ async function pageDetail(ref) {
   const paneComp = h('div', { class: 'dtpane hide' }, carteComposants(m));
   const paneSoft = h('div', { class: 'dtpane hide' });
   const paneTerm = h('div', { class: 'dtpane hide' });
-  const panes = { info: paneInfo, comp: paneComp, soft: paneSoft, term: paneTerm };
-  const tabs = h('div', { class: 'dtabs' }, onglets.map(t => h('button', { class: 'dtab' + (t === 'info' ? ' on' : ''), type: 'button', text: { info: 'Vue d\'ensemble', comp: 'Composants', soft: 'Logiciels', term: 'Commandes' }[t], onclick: e => {
+  const paneEcran = h('div', { class: 'dtpane hide' }), paneShell = h('div', { class: 'dtpane hide' });
+  const panes = { info: paneInfo, comp: paneComp, soft: paneSoft, term: paneTerm, ecran: paneEcran, shell: paneShell };
+  const tabs = h('div', { class: 'dtabs' }, onglets.map(t => h('button', { class: 'dtab' + (t === 'info' ? ' on' : ''), type: 'button', 'data-onglet': t, text: { info: 'Vue d\'ensemble', comp: 'Composants', soft: 'Logiciels', term: 'Commandes', ecran: 'Écran', shell: 'Terminal' }[t], onclick: e => {
     onglets.forEach(x => { panes[x].style.display = x === t ? 'block' : 'none'; });
     [...tabs.children].forEach(b => b.classList.toggle('on', b === e.currentTarget));
     if (t === 'soft') chargerLogiciels(m, paneSoft);
     if (t === 'term') chargerTaches(m, paneTerm);
+    // Ouverts au premier passage, gardés tant qu'on reste sur la fiche.
+    if (t === 'ecran' && !paneEcran.firstChild) ouvrirEcranAgent(m, paneEcran);
+    if (t === 'shell' && !paneShell.firstChild) ouvrirTerminal(m, paneShell);
   } })));
 
   const page = h('div', { class: 'page' },
@@ -569,7 +578,7 @@ async function pageDetail(ref) {
       h('div', { class: 'mcard' }, h('div', { class: 'lbl' }, icone('puce', 15), 'Processeur'), h('div', { class: 'val' }, h('span', { text: m.online ? String(m.cpu) : '—' }), h('em', { text: '%' })), cpuS),
       h('div', { class: 'mcard' }, h('div', { class: 'lbl' }, icone('memoire', 15), 'Mémoire'), h('div', { class: 'val' }, h('span', { text: m.online ? String(m.ram) : '—' }), h('em', { text: '%' })), ramS),
       h('div', { class: 'mcard' }, h('div', { class: 'lbl' }, icone('disque', 15), 'Disque'), h('div', { class: 'val' }, h('span', { text: String(m.disk) }), h('em', { text: '%' })), diskS)),
-    tabs, paneInfo, paneComp, paneSoft, paneTerm);
+    tabs, paneInfo, paneComp, paneSoft, paneTerm, paneEcran, paneShell);
   requestAnimationFrame(() => { dessinerSpark(cpuS, m.hist, 'var(--accent)'); dessinerSpark(ramS, m.hist.map(v => Math.min(95, v + 20)), 'var(--warn)'); dessinerSpark(diskS, m.hist.map(() => m.disk), 'var(--muted)'); });
   return page;
 }
@@ -599,9 +608,10 @@ function actionsDetail(m) {
   const canal = m.canal || {};
   if (m.source === 'agent' && admin && E.priseEnMain && canal.connecte) {
     const ec = canal.ecran || {};
-    if (ec.etat === 'pret') out.push(h('button', { class: 'btn solid', type: 'button', onclick: () => ouvrirEcranAgent(m) }, icone('ecran2', 15), 'Écran'));
+    // Déjà en onglet : pas de bouton en double ; prêt depuis l'ouverture de la fiche : le bouton y mène.
+    if (ec.etat === 'pret' && !E.ongletsFiche?.has('ecran')) out.push(h('button', { class: 'btn solid', type: 'button', onclick: () => allerOnglet(m, 'ecran') }, icone('ecran2', 15), 'Écran'));
     else if (ec.etat === 'a-installer' || ec.etat === 'a-activer') out.push(h('button', { class: 'btn', type: 'button', title: ec.raison || '', onclick: () => preparerEcran(m) }, icone('ecran2', 15), 'Préparer l\'écran'));
-    if (canal.terminal) out.push(h('button', { class: 'btn', type: 'button', onclick: () => ouvrirTerminal(m) }, icone('terminal', 15), 'Terminal'));
+    if (canal.terminal && !E.ongletsFiche?.has('shell')) out.push(h('button', { class: 'btn', type: 'button', onclick: () => allerOnglet(m, 'shell') }, icone('terminal', 15), 'Terminal'));
   }
   if (m.source === 'agent' && admin) out.push(h('button', { class: 'btn', type: 'button', title: 'Arrêter, redémarrer, réveil, agent', onclick: () => menuSysteme(m) }, icone('alim', 15), 'Système'));
   const items = m.consoles || [];
@@ -727,15 +737,21 @@ async function preparerEcran(m) {
 async function priseEnMain(m, type) {
   try { await api.post(`/api/machines/${m.id}/prise-en-main`, { type }); return true; } catch (e) { toast(e.message, true); return false; }
 }
-async function ouvrirEcranAgent(m) {
-  if (!await priseEnMain(m, 'ecran')) return;
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  await (await ecranDistant()).ouvrirVncDistant({ url: `${proto}://${location.host}/vnc/${m.id}/agent`, titre: `Écran · ${m.host}`, cle: `${m.id}/agent` });
+async function allerOnglet(m, t) {
+  if (!stage.querySelector(`.dtab[data-onglet="${t}"]`)) await aller('detail', { ref: m.id });
+  stage.querySelector(`.dtab[data-onglet="${t}"]`)?.click();
 }
-async function ouvrirTerminal(m) {
-  if (!await priseEnMain(m, 'terminal')) return;
+async function ouvrirEcranAgent(m, hote = null) {
+  if (hote) hote.replaceChildren(h('div', { class: 'card' }, h('header', {}, h('h2', { text: 'Écran' }), h('span', { class: 'note', text: 'ouverture…' }))));
+  if (!await priseEnMain(m, 'ecran')) { hote?.replaceChildren(); return; }
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  await (await ecranDistant()).ouvrirTerminalDistant({ url: `${proto}://${location.host}/terminal/${m.id}`, titre: `Terminal · ${m.host}` });
+  await (await ecranDistant()).ouvrirVncDistant({ url: `${proto}://${location.host}/vnc/${m.id}/agent`, titre: hote ? 'Écran' : `Écran · ${m.host}`, cle: `${m.id}/agent`, hote });
+}
+async function ouvrirTerminal(m, hote = null) {
+  if (hote) hote.replaceChildren(h('div', { class: 'card' }, h('header', {}, h('h2', { text: 'Terminal' }), h('span', { class: 'note', text: 'ouverture…' }))));
+  if (!await priseEnMain(m, 'terminal')) { hote?.replaceChildren(); return; }
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  await (await ecranDistant()).ouvrirTerminalDistant({ url: `${proto}://${location.host}/terminal/${m.id}`, titre: hote ? 'Terminal' : `Terminal · ${m.host}`, hote });
 }
 async function reveiller(m) {
   try { const r = await api.post(`/api/machines/${m.id}/wake`); toast('Réveil envoyé — ' + r.methods.join(', ') + '.'); } catch (e) { toast(e.message, true); }

@@ -1,5 +1,13 @@
 [
   {
+    "version": "2.10.0",
+    "date": "2026-12-04",
+    "points": [
+      "Écran et terminal d’un poste rangés en onglets de sa fiche, comme l’écran d’une VM dans ProxLab : titre, état et taille de l’écran, clavier de la machine d’un clic, Actions, plein écran et Rouvrir, puis l’écran dans la carte.",
+      "Souris visible sur un Mac : le partage d’écran de macOS n’envoie pas la forme de son curseur, que noVNC cachait alors ; une flèche la remplace."
+    ]
+  },
+  {
     "version": "2.9.1",
     "date": "2026-12-04",
     "points": [
