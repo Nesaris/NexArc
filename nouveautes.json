@@ -1,5 +1,13 @@
 [
   {
+    "version": "2.9.1",
+    "date": "2026-12-04",
+    "points": [
+      "Écran d’un poste par l’agent : la session ne tombe plus au bout de quelques secondes, et la souris répond. L’agent lisait et écrivait sa connexion chiffrée depuis deux fils à la fois, ce que TLS ne supporte pas : dès que l’image montait pendant que la souris descendait, le canal se coupait (vu sur macOS).",
+      "L’agent 2.9.1 tient son canal par un seul fil, cadence l’envoi de l’image au rythme du réseau et écrit vers l’écran local sans jamais bloquer la lecture ; il se met à jour seul depuis la console."
+    ]
+  },
+  {
     "version": "2.9.0",
     "date": "2026-12-04",
     "points": [

@@ -431,5 +431,170 @@ class PriseEnMain(unittest.TestCase):
             t.fermer()
 
 
+class FauxVnc:
+    """Un serveur d'écran local : il envoie VOLUME octets connus (l'image) et
+    lit tout ce qu'on lui écrit (souris, clavier), en même temps."""
+
+    VOLUME = 12 * 1024 * 1024
+
+    def __init__(self):
+        import socket as so
+        self.ecoute = so.create_server(('127.0.0.1', 0))
+        self.envoye, self.recu, self.nrecu = hashlib.sha256(), hashlib.sha256(), 0
+        self.port = self.ecoute.getsockname()[1]
+
+    def ouvrir(self):
+        import socket as so
+        c = so.create_connection(('127.0.0.1', self.port))
+        s, _ = self.ecoute.accept()
+
+        def emettre():
+            bloc = bytes(range(256)) * 256
+            reste = self.VOLUME
+            while reste:
+                d = bloc[:min(reste, len(bloc) - (reste % 7))]
+                self.envoye.update(d)
+                s.sendall(d)
+                reste -= len(d)
+
+        def lire():
+            while True:
+                d = s.recv(65536)
+                if not d:
+                    return
+                self.recu.update(d)
+                self.nrecu += len(d)
+
+        threading.Thread(target=emettre, daemon=True).start()
+        threading.Thread(target=lire, daemon=True).start()
+        return c, None
+
+
+class EcranEssai:
+    def __init__(self, vnc):
+        self.vnc = vnc
+
+    def etat(self):
+        return 'pret', ''
+
+    def ouvrir(self):
+        return self.vnc.ouvrir()
+
+
+@unittest.skipUnless(node(), 'Node introuvable : le certificat d\'essai ne peut pas être fabriqué')
+class CanalSousCharge(unittest.TestCase):
+    """L'écran d'un Mac : l'image monte pendant que la souris descend, par la
+    même connexion TLS. Une SSLSocket lue et écrite par deux fils à la fois se
+    corrompt ou se bloque (bpo-33090) : la session tombait au premier
+    mouvement. Ici, des mégaoctets dans les deux sens, en même temps, sur un
+    vrai canal TLS : tout arrive, dans l'ordre, et le canal reste ouvert."""
+
+    def test_flux_ecran_dans_les_deux_sens_en_meme_temps(self):
+        import asyncio
+        dossier = tempfile.mkdtemp(prefix='agent-canal-')
+        try:
+            cert, cle = certificat_essai(dossier)
+            with open(cert) as f:
+                fp = hashlib.sha256(ssl.PEM_cert_to_DER_cert(f.read())).hexdigest()
+            vnc = FauxVnc()
+            bilan = {'montant': hashlib.sha256(), 'nmontant': 0, 'descendu': hashlib.sha256(), 'ndescendu': 0, 'controle': []}
+            pret = threading.Event()
+            fini = threading.Event()
+            boucle = asyncio.new_event_loop()
+
+            def trame(op, charge):
+                n = len(charge)
+                tete = bytes([0x80 | op]) + (bytes([n]) if n < 126 else bytes([126]) + n.to_bytes(2, 'big') if n < 65536
+                                              else bytes([127]) + n.to_bytes(8, 'big'))
+                return tete + charge
+
+            async def client(lecteur, ecrivain):
+                tete = await lecteur.readuntil(b'\r\n\r\n')
+                cle_ws = re.search(rb'Sec-WebSocket-Key: (\S+)', tete).group(1).decode()
+                acc = base64.b64encode(hashlib.sha1((cle_ws + agent.GUID_WS).encode()).digest()).decode()
+                ecrivain.write(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                                'Sec-WebSocket-Accept: %s\r\n\r\n' % acc).encode())
+
+                async def descendre():
+                    # Souris et clavier : beaucoup de petits messages, quelques gros, et des battements.
+                    for i in range(4000):
+                        d = bytes([(i * 13 + k) & 0xff for k in range(6 if i % 50 else 40000)])
+                        bilan['descendu'].update(d)
+                        bilan['ndescendu'] += len(d)
+                        ecrivain.write(trame(0x2, (1).to_bytes(4, 'big') + d))
+                        if i % 500 == 0:
+                            ecrivain.write(trame(0x9, b'battement'))
+                        await ecrivain.drain()
+
+                while True:
+                    b0, b1 = await lecteur.readexactly(2)
+                    n = b1 & 0x7f
+                    if n == 126:
+                        n = int.from_bytes(await lecteur.readexactly(2), 'big')
+                    elif n == 127:
+                        n = int.from_bytes(await lecteur.readexactly(8), 'big')
+                    masque = await lecteur.readexactly(4)
+                    charge = agent.masquer(await lecteur.readexactly(n), masque)
+                    op = b0 & 0x0f
+                    if op == 0x1:
+                        m = json.loads(charge)
+                        bilan['controle'].append(m['t'])
+                        if m['t'] == 'bonjour':
+                            ecrivain.write(trame(0x1, json.dumps({'t': 'ouvrir', 'flux': 1, 'type': 'ecran'}).encode()))
+                        elif m['t'] == 'ouvert':
+                            boucle.create_task(descendre())
+                    elif op == 0x2:
+                        self.assertEqual(charge[:4], (1).to_bytes(4, 'big'))
+                        bilan['montant'].update(charge[4:])
+                        bilan['nmontant'] += len(charge) - 4
+                        if bilan['nmontant'] >= FauxVnc.VOLUME:
+                            fini.set()
+
+            async def principal():
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ctx.load_cert_chain(cert, cle)
+                serveur = await asyncio.start_server(client, '127.0.0.1', 0, ssl=ctx)
+                bilan['port'] = serveur.sockets[0].getsockname()[1]
+                pret.set()
+                await serveur.serve_forever()
+
+            threading.Thread(target=lambda: boucle.run_until_complete(principal()), daemon=True).start()
+            self.assertTrue(pret.wait(10))
+            c = agent.Canal({'url': 'https://127.0.0.1:%d' % bilan['port'], 'token': 't', 'pin': fp}, threading.Event(), EcranEssai(vnc))
+            c.demarrer()
+            self.assertTrue(fini.wait(60), 'image incomplète : %d octets sur %d' % (bilan['nmontant'], FauxVnc.VOLUME))
+            limite = time.time() + 30
+            while vnc.nrecu < bilan['ndescendu'] and time.time() < limite:
+                time.sleep(0.05)
+            self.assertEqual(bilan['nmontant'], FauxVnc.VOLUME)
+            self.assertEqual(bilan['montant'].hexdigest(), vnc.envoye.hexdigest())
+            self.assertEqual(vnc.nrecu, bilan['ndescendu'])
+            self.assertEqual(vnc.recu.hexdigest(), bilan['descendu'].hexdigest())
+            self.assertEqual(bilan['controle'][:2], ['bonjour', 'ouvert'])
+            self.assertIsNotNone(c.sock, 'le canal est tombé')
+        finally:
+            shutil.rmtree(dossier, ignore_errors=True)
+
+    def test_file_d_ecriture_coupe_un_flux_qui_ne_lit_plus(self):
+        ferme = threading.Event()
+        bloque = threading.Event()
+
+        class Lent:
+            def ecrire(self, d):
+                bloque.wait(5)
+
+            def fermer(self):
+                ferme.set()
+
+        e = agent.FileEcriture(Lent())
+        try:
+            for _ in range(agent.FileEcriture.MAX // 65536 + 3):
+                e.ecrire(b'x' * 65536)
+            self.assertTrue(ferme.wait(2))
+        finally:
+            bloque.set()
+            e.arreter()
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -23,6 +23,7 @@ sans argument : il lit sa configuration et remonte.
 """
 import argparse
 import base64
+import collections
 import glob
 import hashlib
 import json
@@ -30,6 +31,7 @@ import os
 import platform
 import re
 import secrets
+import select
 import shutil
 import socket
 import ssl
@@ -54,7 +56,7 @@ try:
 except ImportError:
     sys.exit('requests requis :  pip install psutil requests')
 
-VERSION = '2.7.0'
+VERSION = '2.9.1'
 KINDS = {'cmd', 'install', 'uninstall', 'inventory', 'update', 'wol', 'eteindre', 'redemarrer', 'reveil-prep', 'preparer-ecran', 'agent-maj'}
 PAQUET = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._+:@/-]{0,120}$')
 SORTIE_MAX = 100_000
@@ -1396,14 +1398,75 @@ def contexte_tls(cfg):
     return ssl.create_default_context(cafile=lot), None
 
 
+class FileEcriture:
+    """Ce que la console envoie à un flux, écrit par un fil à lui : une
+    écriture lente (serveur VNC occupé à envoyer l'image) ne bloque jamais la
+    lecture du canal, donc ni les autres flux ni les battements."""
+
+    MAX = 8 * 1024 * 1024   # le poste ne lit plus rien : le flux est coupé, pas la mémoire
+
+    def __init__(self, flux):
+        self.flux = flux
+        self.file = collections.deque()
+        self.taille = 0
+        self.cond = threading.Condition()
+        self.fini = False
+        threading.Thread(target=self._boucle, daemon=True, name='ecriture-flux').start()
+
+    def ecrire(self, data):
+        with self.cond:
+            if self.fini:
+                return
+            if self.taille + len(data) <= self.MAX:
+                self.file.append(data)
+                self.taille += len(data)
+                self.cond.notify()
+                return
+            self.fini = True
+            self.cond.notify()
+        self.flux.fermer()
+
+    def arreter(self):
+        with self.cond:
+            self.fini = True
+            self.file.clear()
+            self.cond.notify()
+
+    def _boucle(self):
+        while True:
+            with self.cond:
+                while not self.file and not self.fini:
+                    self.cond.wait()
+                if self.fini:
+                    return
+                d = self.file.popleft()
+                self.taille -= len(d)
+            self.flux.ecrire(d)
+
+
+# Ce qui attend de partir vers la console : au-delà, les flux attendent (le
+# serveur VNC du poste ralentit au rythme du réseau au lieu d'emplir la mémoire).
+ENVOI_MAX = 4 * 1024 * 1024
+SILENCE_MAX = 90   # la console envoie un ping toutes les 25 s
+
+
 class Canal:
+    """Une seule connexion TLS, lue ET écrite par un seul fil : une SSLSocket
+    ne se partage pas entre fils (OpenSSL, CPython bpo-33090). Les autres fils
+    (flux, bonjour, tâches) déposent leurs trames dans une file que ce fil
+    vide, réveillé par une paire de sockets locale."""
+
     def __init__(self, cfg, reveil, ecran):
         self.cfg, self.reveil, self.ecran = cfg, reveil, ecran
         self.base = cfg['url'].rstrip('/')
         self.sock = None
-        self.tampon = b''
-        self.envoi = threading.Lock()
+        self.tampon = bytearray()
+        self.envoi = threading.Condition()
+        self.sortie = collections.deque()
+        self.en_attente = 0
+        self.eveil = None
         self.flux = {}
+        self.ecritures = {}
         self.dernier_bonjour = 0
         self.dernier_etat = None
 
@@ -1419,7 +1482,7 @@ class Canal:
                 if etat != 'ok':
                     journal('[nexarc-agent] canal ouvert : prise en main et tâches immédiates disponibles')
                 etat, attente = 'ok', 5
-                self._lire()
+                self._servir()
             except CanalRefuse as e:
                 if etat != str(e):
                     journal('[nexarc-agent] canal refusé :', e)
@@ -1480,10 +1543,16 @@ class Canal:
         except BaseException:
             brut.close()
             raise
-        # La console envoie un ping toutes les 25 s : 90 s de silence, la
-        # connexion est morte et l'agent la rouvre.
-        s.settimeout(90)
-        self.sock, self.tampon = s, reste
+        if self.eveil is None:
+            self.eveil = socket.socketpair()
+            for bout in self.eveil:
+                bout.setblocking(False)
+        s.setblocking(False)
+        with self.envoi:
+            self.sock, self.tampon = s, bytearray(reste)
+            self.sortie.clear()
+            self.en_attente = 0
+        self._op, self._morceaux = None, []
         self.bonjour()
 
     def capacites(self):
@@ -1503,90 +1572,158 @@ class Canal:
         if cap != self.dernier_etat:
             self.bonjour()
 
+    def _fermer_flux(self, ident):
+        f = self.flux.pop(ident, None)
+        e = self.ecritures.pop(ident, None)
+        if e:
+            e.arreter()
+        return f
+
     def _nettoyer(self):
-        for f in list(self.flux.values()):
-            f.fermer()
-        self.flux.clear()
-        if self.sock:
+        for ident in list(self.flux):
+            f = self._fermer_flux(ident)
+            if f:
+                f.fermer()
+        with self.envoi:
+            s, self.sock = self.sock, None
+            self.sortie.clear()
+            self.en_attente = 0
+            self.envoi.notify_all()
+        if s:
             try:
-                self.sock.close()
+                s.close()
             except OSError:
                 pass
-        self.sock = None
 
-    def _exact(self, n):
-        while len(self.tampon) < n:
-            bout = self.sock.recv(max(65536, n - len(self.tampon)))
-            if not bout:
-                raise OSError('connexion fermée par la console')
-            self.tampon += bout
-        d, self.tampon = self.tampon[:n], self.tampon[n:]
-        return d
-
-    def _lire(self):
-        morceaux, op_courant = [], None
+    def _servir(self):
+        """Le seul fil qui touche la socket du canal : il lit ce qui arrive,
+        envoie ce qui attend, et tient le compte du silence."""
+        s, eveil = self.sock, self.eveil[0]
+        courant = memoryview(b'')
+        dernier = time.monotonic()
         while True:
-            b0, b1 = self._exact(2)
-            fin, op, n = b0 & 0x80, b0 & 0x0f, b1 & 0x7f
-            if b1 & 0x80:
-                raise OSError('trame de la console masquée')
-            if n == 126:
-                n = struct.unpack('>H', self._exact(2))[0]
-            elif n == 127:
-                n = struct.unpack('>Q', self._exact(8))[0]
-            if n > TRAME_MAX:
-                raise OSError('trame démesurée')
-            charge = self._exact(n)
-            if op == 0x9:
-                self._envoyer(0xA, charge)
-                continue
-            if op == 0xA:
-                continue
-            if op == 0x8:
-                self._envoyer(0x8, charge[:2])
-                raise OSError('canal fermé par la console')
-            if op in (0x1, 0x2):
-                op_courant, morceaux = op, [charge]
-            elif op == 0x0 and op_courant:
-                morceaux.append(charge)
-            else:
-                raise OSError('trame inattendue')
-            if fin:
-                message = b''.join(morceaux)
-                if op_courant == 0x1:
-                    self._controle(message)
-                else:
-                    self._donnees(message)
-                op_courant, morceaux = None, []
+            if not courant:
+                with self.envoi:
+                    if self.sortie:
+                        courant = memoryview(self.sortie.popleft())
+            lisibles = [s] if isinstance(s, ssl.SSLSocket) and s.pending() else select.select([s, eveil], [s] if courant else [], [], 5)[0]
+            if eveil in lisibles:
+                try:
+                    while eveil.recv(4096):
+                        pass
+                except (BlockingIOError, InterruptedError):
+                    pass
+            if s in lisibles:
+                lu = 0
+                while lu < 1 << 20:
+                    try:
+                        bout = s.recv(65536)
+                    except (ssl.SSLWantReadError, ssl.SSLWantWriteError, BlockingIOError, InterruptedError):
+                        break
+                    if not bout:
+                        raise OSError('connexion fermée par la console')
+                    lu += len(bout)
+                    self.tampon += bout
+                    self._analyser()
+                if lu:
+                    dernier = time.monotonic()
+            while courant:
+                try:
+                    n = s.send(courant)
+                except (ssl.SSLWantReadError, ssl.SSLWantWriteError, BlockingIOError, InterruptedError):
+                    break
+                courant = courant[n:]
+                with self.envoi:
+                    self.en_attente -= n
+                    self.envoi.notify_all()
+                    if not courant and self.sortie:
+                        courant = memoryview(self.sortie.popleft())
+            if time.monotonic() - dernier > SILENCE_MAX:
+                raise OSError('console muette depuis %d s' % SILENCE_MAX)
             if time.time() - self.dernier_bonjour > 300:
                 threading.Thread(target=self.bonjour_si_change, daemon=True).start()
                 self.dernier_bonjour = time.time()
 
-    def _envoyer(self, op, charge):
+    def _analyser(self):
+        b = self.tampon
+        while len(b) >= 2:
+            b0, b1 = b[0], b[1]
+            if b1 & 0x80:
+                raise OSError('trame de la console masquée')
+            n, i = b1 & 0x7f, 2
+            if n == 126:
+                if len(b) < 4:
+                    return
+                n, i = struct.unpack('>H', b[2:4])[0], 4
+            elif n == 127:
+                if len(b) < 10:
+                    return
+                n, i = struct.unpack('>Q', b[2:10])[0], 10
+            if n > TRAME_MAX:
+                raise OSError('trame démesurée')
+            if len(b) < i + n:
+                return
+            charge = bytes(b[i:i + n])
+            del b[:i + n]
+            self._trame(b0 & 0x80, b0 & 0x0f, charge)
+
+    def _trame(self, fin, op, charge):
+        if op == 0x9:
+            self._envoyer(0xA, charge, attendre=False)
+            return
+        if op == 0xA:
+            return
+        if op == 0x8:
+            raise OSError('canal fermé par la console')
+        if op in (0x1, 0x2):
+            self._op, self._morceaux = op, [charge]
+        elif op == 0x0 and self._op:
+            self._morceaux.append(charge)
+        else:
+            raise OSError('trame inattendue')
+        if fin:
+            message, op_message = b''.join(self._morceaux), self._op
+            self._op, self._morceaux = None, []
+            if op_message == 0x1:
+                self._controle(message)
+            else:
+                self._donnees(message)
+
+    def _envoyer(self, op, charge, attendre=True):
+        """Dépose une trame pour le fil du canal. Un flux attend (60 s au plus)
+        tant que trop d'octets sont en route ; le reste ne fait jamais attendre."""
         cle = os.urandom(4)
         n = len(charge)
         tete = bytes([0x80 | op]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + struct.pack('>H', n) if n < 65536
                                       else bytes([0x80 | 127]) + struct.pack('>Q', n))
+        trame = tete + cle + masquer(charge, cle)
         with self.envoi:
+            if attendre:
+                limite = time.monotonic() + 60
+                while self.sock is not None and self.en_attente > ENVOI_MAX:
+                    reste = limite - time.monotonic()
+                    if reste <= 0:
+                        return False
+                    self.envoi.wait(min(reste, 1))
             if self.sock is None:
-                return
-            try:
-                self.sock.sendall(tete + cle + masquer(charge, cle))
-            except OSError:
-                try:
-                    self.sock.close()
-                except OSError:
-                    pass
+                return False
+            self.sortie.append(trame)
+            self.en_attente += len(trame)
+        try:
+            self.eveil[1].send(b'\0')
+        except (OSError, TypeError):
+            pass   # déjà réveillé (tampon plein), ou canal en cours de fermeture
+        return True
 
     def envoyer(self, obj):
-        self._envoyer(0x1, json.dumps(obj).encode())
+        self._envoyer(0x1, json.dumps(obj).encode(), attendre=False)
 
     def _donnees(self, message):
         if len(message) < 4:
             return
-        f = self.flux.get(struct.unpack('>I', message[:4])[0])
-        if f:
-            f.ecrire(message[4:])
+        e = self.ecritures.get(struct.unpack('>I', message[:4])[0])
+        if e:
+            e.ecrire(message[4:])
 
     def _controle(self, message):
         try:
@@ -1601,7 +1738,7 @@ class Canal:
         elif t == 'ouvrir' and isinstance(ident, int):
             threading.Thread(target=self._ouvrir, args=(ident, m), daemon=True, name='flux-%d' % ident).start()
         elif t == 'fermer':
-            f = self.flux.pop(ident, None)
+            f = self._fermer_flux(ident)
             if f:
                 f.fermer()
         elif t == 'taille':
@@ -1627,16 +1764,17 @@ class Canal:
                 return self.envoyer({'t': 'refus', 'flux': ident, 'raison': 'type de flux inconnu'})
         except (Indisponible, OSError) as e:
             return self.envoyer({'t': 'refus', 'flux': ident, 'raison': str(e)[:280]})
+        self.ecritures[ident] = FileEcriture(f)
         self.flux[ident] = f
         journal('[nexarc-agent] prise en main : %s ouvert' % m.get('type'))
         self.envoyer({'t': 'ouvert', 'flux': ident, **({'motDePasse': mdp} if mdp else {})})
         tete = struct.pack('>I', ident)
         while True:
             d = f.lire()
-            if not d:
+            if not d or not self._envoyer(0x2, tete + d):
                 break
-            self._envoyer(0x2, tete + d)
-        if self.flux.pop(ident, None) is f:
+        if self.flux.get(ident) is f:
+            self._fermer_flux(ident)
             f.fermer()
             self.envoyer({'t': 'ferme', 'flux': ident})
         journal('[nexarc-agent] prise en main : %s fermé' % m.get('type'))
