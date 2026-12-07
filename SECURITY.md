@@ -616,3 +616,7 @@ Contrôles rejoués : 54 essais Node (dont canal, terminal et écran de bout en 
 ## Suivi du 2026-11-21 (2.7.1) : image et vérification
 
 Aucun contrôle ne change de statut. L'image de la 2.7.0 n'a pas été publiée : le crible de l'image (grype, seuil « high ») a trouvé sept failles hautes de Node 24.22.1, corrigées en 24.22.3. Image de base passée à `node:24.22.3-bookworm-slim`, épinglée par empreinte ; essais sous la même version. Vérification continue : l'étape de provenance lisait mal ses lignes (le nom de fichier tombait dans une variable jetée) et échouait depuis plusieurs poussées ; elle contrôle maintenant noVNC et xterm.js, et échoue si une PROVENANCE ne liste aucun fichier. gitleaks : deux faux positifs de la 2.7.0 écartés par leur empreinte exacte dans `.gitleaksignore` (un jeton d'agent inventé dans un essai, un nom de classe de xterm.js servi tel que publié) ; aucune règle n'est désactivée. Contrôles rejoués : gitleaks sur tout l'historique (aucune fuite), empreintes de noVNC (55 fichiers) et de xterm.js (3), essais.
+
+## Suivi du 2026-12-07 (2.11.1) : icônes PNG
+
+Aucun contrôle ne change de statut. Deux images statiques ajoutées (`web/icone-180.png`, `web/icone-512.png`), servies sans session comme l’icône SVG ; générées depuis le tracé du logo, sans métadonnées.
