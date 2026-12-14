@@ -49,6 +49,11 @@ services:
       # Origine à part des consoles web : l'adresse par laquelle les navigateurs
       # joignent le second port. Vide : une carte s'ouvre dans un nouvel onglet.
       NEXARC_CONSOLE_URL: "{{config.NEXARC_CONSOLE_URL}}"
+      # Bot Telegram (/start, /stop, /restart, /status) : jeton de @BotFather et
+      # salons admis. Vide : pas de bot. API : seulement pour un essai.
+      NEXARC_TELEGRAM_TOKEN: "{{config.NEXARC_TELEGRAM_TOKEN}}"
+      NEXARC_TELEGRAM_CHATS: "{{config.NEXARC_TELEGRAM_CHATS}}"
+      NEXARC_TELEGRAM_API: "{{config.NEXARC_TELEGRAM_API}}"
       # Comptes : clé maîtresse gardée par le Hub, accès HTTPS ou mode dégradé,
       # relais de confiance.
       SOCLE_CLE: "{{config.SOCLE_CLE}}"

@@ -91,6 +91,8 @@ Quatre gammes d’interface au choix — SOMA, Console, Exploitation, Lavande �
   perdues, revenues, tâches, automatisations, réveils — jamais le contenu d'une
   commande, jamais un secret.
 
+
+**Bot Telegram** : `/start <machine>` allume (carte de gestion, sinon réveil réseau), `/stop` et `/restart` demandent une confirmation par bouton, `/status` et `/list` montrent le parc. Réglages `NEXARC_TELEGRAM_TOKEN` (de @BotFather) et `NEXARC_TELEGRAM_CHATS` (salons autorisés ; écris une fois au bot, il répond avec le tien). Appels sortants seulement.
 ## Comptes et sécurité
 
 NEXARC repose sur le socle commun : comptes nominatifs, rôles (`admin`,

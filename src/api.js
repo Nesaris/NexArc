@@ -442,33 +442,8 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
     const s = hub ? null : session(ctx, { role: 'membre' });
     if (!debitReveil.prendre(ctx.ip)) throw new ErreurHttp(429, 'Trop de réveils, patiente un instant.');
     const m = parc.machine(machine(ctx.params.ref));
-    const mac = m.mac;
-    if (!mac) throw new ErreurHttp(409, 'Adresse MAC inconnue pour cette machine (aucun inventaire).');
-    const cible = sousReseau(m.ip); const bcast = diffusionDirigee(m.ip);
-    const payload = bcast ? `${mac}|${bcast}` : mac;
-    const methodes = [];
-    if (cfg.reseauHote) {
-      try { await emettre(mac); if (bcast) await emettre(mac, { diffusion: bcast }); methodes.push('diffusion serveur'); } catch { /* le bridge Docker avale le paquet : les relais prennent le relais */ }
-    }
-    // MapMyLAN, sur le réseau local : le chemin d'un poste éteint sans relais.
-    let refusMapmylan = '';
-    if (cfg.reveilUrl && cfg.reveilJeton) {
-      const r = await reveilParMapmylan(cfg.reveilUrl, cfg.reveilJeton, mac);
-      if (r.ok) methodes.push('MapMyLAN'); else refusMapmylan = r.raison;
-    }
-    const candidats = db.prepare("SELECT id, ip, host, role, last_report FROM machines WHERE source = 'agent' AND id <> ?").all(m.id)
-      .filter(a => parc.enLigne(a.last_report) && sousReseau(a.ip) === cible)
-      .sort((a, b) => (a.role !== 'relais') - (b.role !== 'relais'));
-    for (const a of candidats.slice(0, 3)) {
-      taches.creer(a.id, { kind: 'wol', payload, auteur: hub ? 'hub' : s.compteLigne.identifiant, auteurCompte: hub ? null : s.compte });
-      methodes.push(`${a.role === 'relais' ? 'relais' : 'poste'} ${a.host}`);
-    }
-    if (!methodes.length) throw new ErreurHttp(409, refusMapmylan
-      ? `Réveil impossible : ${refusMapmylan}, et aucun relais en ligne sur ce segment.`
-      : 'Aucun relais en ligne sur ce segment : installe MapMyLAN depuis le Hub (il réveille les postes du réseau local), ou ajoute un nœud relais dans ce VLAN.');
-    journal.ecrire({ acteur: hub ? 'hub' : ctx.session.compte, action: 'reveil', objet: m.host, ip: ctx.ip, details: { methodes: methodes.length } });
-    synapse?.reveil(m.host, methodes);
-    return { ok: true, mac, methods: methodes };
+    const r2 = await reveiller(m, { acteur: hub ? 'hub' : ctx.session.compte, auteur: hub ? 'hub' : s.compteLigne.identifiant, auteurCompte: hub ? null : s.compte, ip: ctx.ip });
+    return { ok: true, mac: r2.mac, methods: r2.methods };
   }, { hub: true, role: 'membre' });
 
   // Gestes sur le système d'une machine à agent : l'arrêter, la redémarrer,
@@ -739,6 +714,60 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
     return { ok: true };
   }, { public: true });
 
+  // Réveil par le réseau d'une machine : diffusion serveur, MapMyLAN, relais du
+  // segment. Partagé par la route et par le bot Telegram.
+  async function reveiller(m, { acteur, auteur, auteurCompte = null, ip = '' }) {
+    const mac = m.mac;
+    if (!mac) throw new ErreurHttp(409, 'Adresse MAC inconnue pour cette machine (aucun inventaire).');
+    const cible = sousReseau(m.ip); const bcast = diffusionDirigee(m.ip);
+    const payload = bcast ? `${mac}|${bcast}` : mac;
+    const methodes = [];
+    if (cfg.reseauHote) {
+      try { await emettre(mac); if (bcast) await emettre(mac, { diffusion: bcast }); methodes.push('diffusion serveur'); } catch { /* le bridge Docker avale le paquet : les relais prennent le relais */ }
+    }
+    // MapMyLAN, sur le réseau local : le chemin d'un poste éteint sans relais.
+    let refusMapmylan = '';
+    if (cfg.reveilUrl && cfg.reveilJeton) {
+      const r = await reveilParMapmylan(cfg.reveilUrl, cfg.reveilJeton, mac);
+      if (r.ok) methodes.push('MapMyLAN'); else refusMapmylan = r.raison;
+    }
+    const candidats = db.prepare("SELECT id, ip, host, role, last_report FROM machines WHERE source = 'agent' AND id <> ?").all(m.id)
+      .filter(a => parc.enLigne(a.last_report) && sousReseau(a.ip) === cible)
+      .sort((a, b) => (a.role !== 'relais') - (b.role !== 'relais'));
+    for (const a of candidats.slice(0, 3)) {
+      taches.creer(a.id, { kind: 'wol', payload, auteur, auteurCompte });
+      methodes.push(`${a.role === 'relais' ? 'relais' : 'poste'} ${a.host}`);
+    }
+    if (!methodes.length) throw new ErreurHttp(409, refusMapmylan
+      ? `Réveil impossible : ${refusMapmylan}, et aucun relais en ligne sur ce segment.`
+      : 'Aucun relais en ligne sur ce segment : installe MapMyLAN depuis le Hub (il réveille les postes du réseau local), ou ajoute un nœud relais dans ce VLAN.');
+    journal.ecrire({ acteur, action: 'reveil', objet: m.host, ip, details: { methodes: methodes.length } });
+    synapse?.reveil(m.host, methodes);
+    return { mac, methods: methodes };
+  }
+  // Allumer, arrêter, redémarrer : par la carte de gestion (Redfish) si elle est
+  // configurée, sinon par l'agent (arrêt, redémarrage) ou le réseau (allumage).
+  // Utilisé par le bot Telegram, qui a déjà vérifié la personne.
+  async function geste(m, action, { acteur, ip = 'telegram' }) {
+    if (parc.redfishConf(m)) {
+      const conf = redfishPret(m);
+      const rf = { on: 'on', stop: 'arret', restart: 'redemarrer' }[action];
+      const used = await redfish.agir(conf.base, { user: conf.user, password: conf.password, pin: conf.pin }, rf).catch(carteEnEchec('Action non faite', m));
+      synapse?.alimentation(m.host, rf);
+      journal.ecrire({ acteur, action: 'alimentation', objet: m.host, ip, details: { action: rf } });
+      return `carte de gestion (${used})`;
+    }
+    if (action === 'on') { const r = await reveiller(m, { acteur, auteur: acteur, ip }); return `réveil réseau (${r.methods.join(', ')})`; }
+    if (m.source !== 'agent') throw new ErreurHttp(409, 'Ni agent ni carte de gestion configurée pour cette machine.');
+    if (!parc.enLigne(m.last_report)) throw new ErreurHttp(409, 'Machine hors ligne : son agent ne peut pas agir.');
+    if (taches.enAttente(m.id) >= 20) throw new ErreurHttp(429, 'Trop de tâches en attente sur cette machine.');
+    const kind = action === 'stop' ? 'eteindre' : 'redemarrer';
+    taches.creer(m.id, { kind, auteur: acteur, auteurCompte: null });
+    journal.ecrire({ acteur, action: `systeme.${kind}`, objet: m.host, ip });
+    synapse?.alimentation(m.host, action === 'stop' ? 'arret' : 'redemarrer');
+    return 'agent';
+  }
+
   // Une carte ne reçoit ses identifiants qu'en HTTPS, sur un certificat épinglé.
   function redfishPret(m) {
     const conf = parc.redfishConf(m);
@@ -824,5 +853,6 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
     },
     routeur: r,
     frappes,
+    geste,
   };
 }

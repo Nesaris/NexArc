@@ -12,6 +12,7 @@ import { Taches } from './taches.js';
 import { Synapse } from './synapse.js';
 import { lienDeSecours, migrerComptes, migrerParc } from './migration.js';
 import { creerApi } from './api.js';
+import { BotTelegram } from './telegram.js';
 import { pont, pontFlux } from './vncbridge.js';
 import { Canaux } from './canal.js';
 import { OrigineConsoles } from './origine-consoles.js';
@@ -87,6 +88,14 @@ export async function demarrer(envBrut = process.env, { log = CONSOLE } = {}) {
   canaux.surChangement = () => flux.pousser({ t: 'canal' });
   const consoles = cfg.consoleUrl ? new OrigineConsoles({ url: cfg.consoleUrl, parc, comptes: socle.comptes, proxys: socle.portail.proxys, journal: socle.journal, racine: RACINE }) : null;
   const api = creerApi({ socle, cfg, db, parc, agents, alertes, taches, synapse, flux, racine: RACINE, consoles, log, canaux });
+  // Bot Telegram : sans jeton ni salon admis, il ne démarre pas.
+  const salons = (cfg.telegramSalons || '').split(',').map(x => x.trim()).filter(Boolean);
+  let bot = null;
+  if (cfg.telegramJeton && salons.length) {
+    bot = new BotTelegram({ token: cfg.telegramJeton, api: cfg.telegramApi || undefined, chats: salons, parc, db, geste: api.geste, log });
+    bot.demarrer();
+    log.info?.(`[telegram] Bot démarré, ${salons.length} salon(s) admis.`);
+  }
   // Données d'un compte : exportées à sa demande, neutralisées à sa suppression.
   socle.portail.exporteur = compteId => parc.donneesDe(compteId);
   socle.comptes.apresSuppression.push(compteId => parc.oublier(compteId));
@@ -250,7 +259,7 @@ export async function demarrer(envBrut = process.env, { log = CONSOLE } = {}) {
       log.warn?.(`NEXARC_CONSOLE_URL partage le nom d'hôte de NEXARC : les scripts des cartes restent à part, pas les cookies. Donne-lui son propre nom (README, « Consoles et cartes de gestion »).`);
     }
   }
-  const arreter = () => new Promise(r => { api.frappes?.arreterTout(); canaux.arreter(); socle.arreter(); clearInterval(bCollecte); clearInterval(bAutos); clearInterval(bPurge); consoles?.arreter(); serveur.close(() => { db.close(); r(); }); serveur.closeAllConnections?.(); });
+  const arreter = () => new Promise(r => { api.frappes?.arreterTout(); canaux.arreter(); bot?.arreter(); socle.arreter(); clearInterval(bCollecte); clearInterval(bAutos); clearInterval(bPurge); consoles?.arreter(); serveur.close(() => { db.close(); r(); }); serveur.closeAllConnections?.(); });
   return { serveur, socle, cfg, db, parc, agents, alertes, taches, api, consoles, canaux, arreter };
 }
 

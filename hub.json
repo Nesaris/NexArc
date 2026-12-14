@@ -3,7 +3,7 @@
   "manifestVersion": 1,
   "id": "nexarc",
   "name": "NEXARC",
-  "version": "2.11.1",
+  "version": "2.12.0",
   "description": "Le parc sous les yeux : agents d'inventaire, tâches distantes, correctifs, consoles intégrées et réveil des machines — auto-hébergé, sur le socle commun.",
   "icon": "shield",
   "repository": "https://github.com/CodexX64/nexarc",
@@ -60,7 +60,7 @@
       "key": "IMAGE_TAG",
       "label": "Version de l'image",
       "type": "string",
-      "default": "2.11.1",
+      "default": "2.12.0",
       "help": "Étiquette de l'image publiée sur ghcr.io."
     },
     {
@@ -171,6 +171,29 @@
       "default": "",
       "advanced": true,
       "help": "Origine qui sert l'interface des cartes de gestion dans NEXARC (second port, « consoles »), sous son propre nom d'hôte, par ex. https://consoles.exemple.org. Vide : l'interface d'une carte s'ouvre dans un nouvel onglet."
+    },
+    {
+      "key": "NEXARC_TELEGRAM_TOKEN",
+      "label": "Jeton du bot Telegram",
+      "type": "secret",
+      "advanced": true,
+      "help": "Donné par @BotFather. Avec lui, /start <machine>, /stop, /restart et /status pilotent le parc depuis Telegram. Vide : pas de bot."
+    },
+    {
+      "key": "NEXARC_TELEGRAM_CHATS",
+      "label": "Salons Telegram autorisés",
+      "type": "string",
+      "default": "",
+      "advanced": true,
+      "help": "Identifiants numériques séparés par des virgules. Écris au bot : il répond avec celui de ton salon. Vide : le bot ne répond à personne."
+    },
+    {
+      "key": "NEXARC_TELEGRAM_API",
+      "label": "Adresse de l'API Telegram",
+      "type": "string",
+      "default": "",
+      "advanced": true,
+      "help": "Vide : api.telegram.org. Seulement pour un essai ou un serveur Bot API local."
     },
     {
       "key": "NEXARC_MESH_EMBED",

@@ -1542,3 +1542,31 @@ test('mise à jour de l’agent : code servi à un agent inscrit, empreinte anno
   assert.equal(commandeMiseAJour('win', sha).split(' ').length, 3, 'Windows : ni espace dans l’argument de -c');
   assert.throws(() => commandeMiseAJour('lin', 'pas-une-empreinte'));
 });
+
+test('gestes du bot Telegram : carte de gestion (Redfish) si elle est configurée, sinon l\'agent ; refus clair tant que le certificat n\'est pas épinglé', async () => {
+  const carte = await fauxRedfish();
+  try {
+    await enroler(membre, { hostname: 'srv-tg-carte' });
+    await enroler(membre, { hostname: 'srv-tg-agent' });
+    const mref = refMachineParHote('srv-tg-carte');
+    assert.equal((await admin.put(`/api/machines/${mref}/redfish`, { url: carte.url, user: 'root', password: 'motdepasse-carte' })).status, 200);
+    // Carte configurée mais certificat non épinglé : refusé, rien n'atteint la carte.
+    const carteM = s.parc.machineParRef(mref);
+    await assert.rejects(s.api.geste(carteM, 'on', { acteur: 'telegram:1' }), /épingl/);
+    await epinglerRedfish(admin, mref);
+    const carteM2 = s.parc.machineParRef(mref);
+    assert.match(await s.api.geste(carteM2, 'on', { acteur: 'telegram:1' }), /carte de gestion/);
+    assert.match(await s.api.geste(carteM2, 'stop', { acteur: 'telegram:1' }), /carte de gestion/);
+    assert.match(await s.api.geste(carteM2, 'restart', { acteur: 'telegram:1' }), /carte de gestion/);
+    assert.deepEqual(carte.actions, ['On', 'GracefulShutdown', 'ForceRestart']);
+    // Sans carte : l'agent reçoit une tâche d'arrêt ou de redémarrage.
+    const aref = refMachineParHote('srv-tg-agent');
+    const agentM = s.parc.machineParRef(aref);
+    assert.equal(await s.api.geste(agentM, 'stop', { acteur: 'telegram:1' }), 'agent');
+    assert.equal(await s.api.geste(agentM, 'restart', { acteur: 'telegram:1' }), 'agent');
+    const kinds = s.db.prepare('SELECT kind FROM taches WHERE machine_id = ? ORDER BY id').all(agentM.id).map(t => t.kind);
+    assert.deepEqual(kinds.filter(k => k === 'eteindre' || k === 'redemarrer'), ['eteindre', 'redemarrer']);
+    const journal = s.db.prepare("SELECT acteur FROM socle_journal WHERE action = 'alimentation' ORDER BY n DESC LIMIT 1").get();
+    assert.equal(journal?.acteur, 'telegram:1');
+  } finally { await carte.fermer(); }
+});

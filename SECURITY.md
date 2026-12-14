@@ -620,3 +620,7 @@ Aucun contrôle ne change de statut. L'image de la 2.7.0 n'a pas été publiée 
 ## Suivi du 2026-12-07 (2.11.1) : icônes PNG
 
 Aucun contrôle ne change de statut. Deux images statiques ajoutées (`web/icone-180.png`, `web/icone-512.png`), servies sans session comme l’icône SVG ; générées depuis le tracé du logo, sans métadonnées.
+
+## Suivi du 2026-12-14 (2.12.0) : bot Telegram
+
+Aucun contrôle ne change de statut. Nouvelle surface : un bot Telegram (`src/telegram.js`), éteint tant que NEXARC_TELEGRAM_TOKEN et NEXARC_TELEGRAM_CHATS ne sont pas posés. NEXARC appelle Telegram en sortie (long polling), aucun port ouvert ; le jeton est un secret de configuration, jamais journalisé. Seuls les salons listés sont écoutés : tout autre reçoit son identifiant et un refus (une fois par minute), sans rien du parc, et son clic sur un bouton est refusé. Allumer part tout de suite (même portée qu'un membre pour le réveil) ; arrêter et redémarrer exigent un clic de confirmation, valable une minute, lié au salon et à usage unique. Les gestes passent par les mêmes chemins que l'interface (Redfish épinglé en HTTPS, tâche d'agent, réveil réseau), avec leurs plafonds, et vont au journal sous « telegram:<salon> ». Limite assumée : le salon est l'identité, pas un compte NEXARC : n'y mets que des salons privés de confiance. Contrôles rejoués : 56 essais Node, dont le bot contre un faux Telegram (salon inconnu, confirmation, bouton rejoué) et ses gestes par la carte de gestion (certificat épinglé exigé) ou par l’agent.

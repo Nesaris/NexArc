@@ -66,6 +66,11 @@ export const SPEC_NEXARC = {
   // d'une carte s'ouvre dans un nouvel onglet, directement sur la carte.
   consoleUrl: { env: 'NEXARC_CONSOLE_URL', type: 'url' },
   consolePort: { env: 'NEXARC_CONSOLE_PORT', type: 'entier', min: 0, max: 65535, defaut: 8091 },
+  // Bot Telegram (telegram.js) : le jeton de @BotFather, les salons admis
+  // (identifiants numériques, séparés par des virgules) et l'adresse de l'API.
+  telegramJeton: { env: 'NEXARC_TELEGRAM_TOKEN', type: 'secret', min: 20 },
+  telegramSalons: { env: 'NEXARC_TELEGRAM_CHATS', type: 'chaine', motif: /^-?\d{1,20}(?:\s*,\s*-?\d{1,20})*$/, defaut: '' },
+  telegramApi: { env: 'NEXARC_TELEGRAM_API', type: 'url' },
 };
 
 // Ce que l'assistant de configuration demande (première installation, puis
@@ -92,6 +97,10 @@ export const REGLAGES_NEXARC = [
     aide: 'Donnée par « meshcentral --logintokenkey » (hexadécimal).' },
   { env: 'NEXARC_CONSOLE_URL', groupe: 'Prise en main à distance', libelle: 'Origine des consoles web', exemple: 'https://consoles.exemple.org', depuis: '2.5.0', avance: true,
     aide: 'Un nom d’hôte à part pour ouvrir l’interface des cartes de gestion (iDRAC, iLO…) dans NEXARC. Vide : nouvel onglet.' },
+  { env: 'NEXARC_TELEGRAM_TOKEN', groupe: 'Telegram', libelle: 'Jeton du bot Telegram', secret: true, depuis: '2.12.0',
+    aide: 'Donné par @BotFather. Vide : pas de bot. Avec /start <machine>, /stop, /restart et /status depuis Telegram.' },
+  { env: 'NEXARC_TELEGRAM_CHATS', groupe: 'Telegram', libelle: 'Salons autorisés (identifiants)', exemple: '123456789', depuis: '2.12.0',
+    aide: 'Identifiants numériques, séparés par des virgules. Écris au bot : il répond avec l’identifiant de ton salon. Vide : le bot ne répond à personne.' },
 ];
 
 export function lireConfigNexarc(env = process.env) {

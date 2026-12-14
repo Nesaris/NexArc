@@ -38,7 +38,8 @@ Commercial RMM tools are expensive and send your fleet data to someone else's cl
 - **Built-in consoles** — full-screen VNC (password never leaves the server), out-of-band interfaces (iDRAC, iLO, IPMI, JetKVM…) through a filtering reverse proxy, MeshCentral remote desktop.
 - **Remote control through the agent** — screen and terminal of every machine (Windows, macOS, Linux with or without a display) over a connection the agent opens itself: no inbound port on the machines. The agent installs and configures the local screen server. Admin only, with recent re-authentication, every session logged.
 - **Power** — shut down, restart, prepare Wake-on-LAN from the machine page; tasks reach the agent instantly; agents update themselves.
-- **Redfish power control** and **Wake-on-LAN** through a relay agent on the same segment.
+- **Redfish power control** (iDRAC, iLO, BMC) and **Wake-on-LAN** through a relay agent on the same segment.
+- **Telegram bot** — `/start <machine>` powers a machine on (management card, else Wake-on-LAN), `/stop` and `/restart` ask for a button confirmation, `/status` and `/list` show the fleet. Set `NEXARC_TELEGRAM_TOKEN` (from @BotFather) and `NEXARC_TELEGRAM_CHATS` (authorised chat ids; message the bot once and it answers with yours). Outbound polling only, nothing to open.
 
 ## Screenshots
 
