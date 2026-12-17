@@ -596,5 +596,166 @@ class CanalSousCharge(unittest.TestCase):
             e.arreter()
 
 
+class Materiel(unittest.TestCase):
+    """Analyseurs du matériel détaillé, sur des sorties réelles raccourcies."""
+
+    def test_barrettes_dmidecode(self):
+        sortie = ("# dmidecode 3.5\nHandle 0x0040, DMI type 17, 92 bytes\nMemory Device\n\tSize: 16 GB\n\tLocator: DIMM A1\n"
+                  "\tType: DDR4\n\tSpeed: 3200 MT/s\n\tManufacturer: Kingston\n\tSerial Number: 1A2B3C4D\n\tPart Number: KF432C16BB/16\n"
+                  "\tConfigured Memory Speed: 2933 MT/s\n\nHandle 0x0041, DMI type 17, 92 bytes\nMemory Device\n\tSize: No Module Installed\n"
+                  "\tLocator: DIMM A2\n\nHandle 0x0042, DMI type 17, 92 bytes\nMemory Device\n\tSize: 8192 MB\n\tLocator: DIMM B1\n"
+                  "\tType: DDR4\n\tManufacturer: Not Specified\n\tSerial Number: 00000000\n")
+        barrettes, emplacements = agent.analyser_dmidecode_memoire(sortie)
+        self.assertEqual(emplacements, 3)
+        self.assertEqual(len(barrettes), 2)
+        self.assertEqual(barrettes[0], {'slot': 'DIMM A1', 'size_gb': 16, 'type': 'DDR4', 'speed': 2933, 'vendor': 'Kingston',
+                                        'part': 'KF432C16BB/16', 'serial': '1A2B3C4D'})
+        self.assertEqual(barrettes[1]['size_gb'], 8.0)
+        self.assertEqual(barrettes[1]['vendor'], '')
+        self.assertEqual(barrettes[1]['serial'], '')
+
+    def test_edid(self):
+        e = bytearray(128)
+        e[0:8] = b'\x00\xff\xff\xff\xff\xff\xff\x00'
+        code = ((ord('D') - 64) << 10) | ((ord('E') - 64) << 5) | (ord('L') - 64)
+        e[8], e[9] = code >> 8, code & 0xff
+        e[17] = 32
+        e[72:90] = b'\x00\x00\x00\xfc\x00' + b'DELL P2422H\n ' + b''
+        e[90:108] = b'\x00\x00\x00\xff\x00' + b'CN0ABC123\n   '
+        self.assertEqual(agent.analyser_edid(bytes(e)), {'vendor': 'DEL', 'name': 'DELL P2422H', 'serial': 'CN0ABC123', 'year': 2022})
+        self.assertIsNone(agent.analyser_edid(b'\x00' * 128))
+        self.assertIsNone(agent.analyser_edid(b''))
+
+    def test_gpu_lspci(self):
+        sortie = ('00:02.0 "VGA compatible controller" "Intel Corporation" "UHD Graphics 630" -r00 "Dell" "Device 0869"\n'
+                  '01:00.0 "3D controller" "NVIDIA Corporation" "TU117M" -ra1 "Dell" "Device 0869"\n'
+                  '00:1f.3 "Audio device" "Intel Corporation" "Cannon Lake PCH cAVS" -r10 "Dell" "Device 0869"\n')
+        self.assertEqual(agent.analyser_lspci_gpu(sortie), [{'name': 'Intel Corporation UHD Graphics 630'}, {'name': 'NVIDIA Corporation TU117M'}])
+
+    def test_smartctl(self):
+        nvme = json.dumps({'smart_status': {'passed': True}, 'temperature': {'current': 38}, 'power_on_time': {'hours': 4210},
+                           'nvme_smart_health_information_log': {'percentage_used': 7}})
+        self.assertEqual(agent.analyser_smartctl(nvme), {'health': 'Healthy', 'temp_c': 38, 'hours': 4210, 'wear_pct': 7})
+        ata = json.dumps({'smart_status': {'passed': False}, 'ata_smart_attributes': {'table': [{'id': 9, 'value': 90}, {'id': 177, 'value': 82}]}})
+        self.assertEqual(agent.analyser_smartctl(ata), {'health': 'Failing', 'wear_pct': 18})
+        self.assertEqual(agent.analyser_smartctl('pas du json'), {})
+
+    def test_reseau(self):
+        self.assertEqual(agent.analyser_wifi_netsh('    Name : Wi-Fi\n    SSID                   : Bureau\n    BSSID                  : aa:bb\n    Signal                 : 86%\n'),
+                         {'ssid': 'Bureau', 'signal_pct': 86})
+        self.assertEqual(agent.analyser_wifi_netsh('Il n\'y a aucune interface'), {})
+        self.assertEqual(agent.analyser_resolv('# c\nnameserver 192.0.2.53\nnameserver 192.0.2.54\nsearch example.org\n'), ['192.0.2.53', '192.0.2.54'])
+        route = 'Iface\tDestination\tGateway\tFlags\neth0\t00000000\t010200C0\t0003\neth0\t000200C0\t00000000\t0001\n'
+        self.assertEqual(agent.passerelle_linux(route), {'eth0': '192.0.2.1'})
+
+    def test_windows(self):
+        sortie = json.dumps({'bios': {'vendor': 'Dell Inc.', 'version': '1.21.0', 'date': '2024-03-11'},
+                             'board': {'vendor': 'Dell Inc.', 'model': '0X8DXD', 'serial': 'Default string'},
+                             'memory': {'slot': 'DIMM1', 'size_gb': 16, 'speed': 3200, 'smbios_type': 26, 'vendor': 'Samsung', 'part': 'M471A2K43EB1', 'serial': '0'},
+                             'memory_slots': 2,
+                             'physical_disks': [{'model': 'PC SN730', 'size_gb': 512, 'media': 'SSD', 'bus': 'NVMe', 'health': 'Healthy', 'wear_pct': 3}],
+                             'battery': {'design_mwh': 54000, 'full_mwh': 45900, 'cycles': 211},
+                             'net': [{'name': 'Ethernet', 'speed_mbps': 1000, 'gateway': '', 'dns': '192.0.2.53', 'dhcp': True}]})
+        j = agent.analyser_materiel_windows(sortie)
+        self.assertEqual(j['memory'][0]['type'], 'DDR4')
+        self.assertEqual(j['memory'][0]['serial'], '')
+        self.assertEqual(j['board']['serial'], '')
+        self.assertEqual(j['physical_disks'][0]['media'], 'NVMe')
+        self.assertEqual(j['battery']['health_pct'], 85)
+        self.assertEqual(j['net'][0]['dns'], ['192.0.2.53'])
+        self.assertNotIn('gateway', j['net'][0])
+        self.assertEqual(agent.analyser_materiel_windows(''), {})
+
+    def test_macos(self):
+        j = {'SPHardwareDataType': [{'machine_name': 'MacBook Pro', 'machine_model': 'Mac15,6', 'serial_number': 'C02EXAMPLE', 'boot_rom_version': '10151.81.1'}],
+             'SPMemoryDataType': [{'SPMemoryDataType': '18 GB', 'dimm_type': 'LPDDR5', 'dimm_manufacturer': 'Micron'}],
+             'SPNVMeDataType': [{'_items': [{'_name': 'APPLE SSD AP0512Z', 'device_serial': 'S0001', 'size_in_bytes': 500277790720, 'smart_status': 'Verified'}]}],
+             'SPDisplaysDataType': [{'sppci_model': 'Apple M3 Pro', 'spdisplays_ndrvs': [{'_name': 'Color LCD', '_spdisplays_resolution': '3024 x 1964'}]}],
+             'SPPowerDataType': [{'sppower_battery_health_info': {'sppower_battery_cycle_count': 88, 'sppower_battery_health_maximum_capacity': '97%', 'sppower_battery_health': 'Good'}}]}
+        inv = agent.analyser_system_profiler(j)
+        self.assertEqual(inv['memory'], [{'slot': '', 'size_gb': 18, 'type': 'LPDDR5', 'speed': None, 'vendor': 'Micron', 'part': '', 'serial': ''}])
+        self.assertEqual(inv['physical_disks'][0]['size_gb'], 500)
+        self.assertEqual(inv['physical_disks'][0]['health'], 'Healthy')
+        self.assertEqual(inv['gpus'][0]['name'], 'Apple M3 Pro')
+        self.assertEqual(inv['monitors'][0]['resolution'], '3024 x 1964')
+        self.assertEqual(inv['battery'], {'cycles': 88, 'health_pct': 97, 'condition': 'Good'})
+        self.assertEqual(inv['model'], 'MacBook Pro Mac15,6')
+
+    def test_bornes(self):
+        b = agent.borne_materiel({'memory': [{'slot': 'x' * 500}] * 50, 'vide': '', 'liste': [], 'gpus': [{'name': ' A\x00 '}], 'ok': True})
+        self.assertEqual(len(b['memory']), 32)
+        self.assertEqual(len(b['memory'][0]['slot']), 120)
+        self.assertNotIn('vide', b)
+        self.assertNotIn('liste', b)
+        self.assertEqual(b['gpus'], [{'name': 'A'}])
+
+    def test_collecte_sur_cette_machine(self):
+        # La collecte réelle ne lève jamais et reste dans les bornes du serveur.
+        inv = agent.collect_inventory()
+        self.assertLess(len(json.dumps(inv)), 60000)
+        self.assertIn('boot', inv.get('system', {}))
+
+
+class Rmm(unittest.TestCase):
+    def test_correctifs_noms_revalides(self):
+        self.assertEqual(agent.correctifs('{"systeme":["openssl; id"]}', 5), (1, 'nom de mise à jour refusé'))
+        self.assertEqual(agent.correctifs('{"apps":["-o","x"]}', 5)[0], 1)
+        self.assertEqual(agent.correctifs('pas du json', 5)[0], 1)
+        cmds, _ = agent.commandes_correctifs(['openssl', 'curl'], [])
+        self.assertEqual(cmds[0][1][-2:], ['openssl', 'curl'])
+        self.assertEqual(agent.kb_de_titre('2026-12 Cumulative Update (KB5049981)'), 'KB5049981')
+
+    def test_script_parametres_en_variables_jamais_dans_le_texte(self):
+        charge = json.dumps({'langage': 'sh', 'contenu': 'printf "%s|" "$NEXARC_NOM"; echo fini', 'params': {'NOM': '$(id); `id`'}, 'delai': 10})
+        rc, out = agent.executer_script(charge)
+        self.assertEqual((rc, out.strip()), (0, '$(id); `id`|fini'))
+        self.assertEqual(agent.executer_script(json.dumps({'langage': 'sh', 'contenu': 'id', 'params': {'nom': 'x'}}))[0], 1)
+        self.assertEqual(agent.executer_script(json.dumps({'langage': 'perl', 'contenu': 'print 1'}))[0], 1)
+        rc, out = agent.executer_script(json.dumps({'langage': 'python', 'contenu': 'import os; print(os.environ["NEXARC_X"])', 'params': {'X': 'ok'}}))
+        self.assertEqual((rc, out.strip()), (0, 'ok'))
+
+    def test_gestion_fichiers(self):
+        d = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(d, 'b.txt'), 'w') as f:
+                f.write('abc')
+            os.mkdir(os.path.join(d, 'a'))
+            rc, out = agent.gestion(json.dumps({'objet': 'fichiers', 'op': 'lister', 'chemin': d}))
+            r = json.loads(out)
+            self.assertEqual(rc, 0)
+            self.assertEqual([(e['nom'], e['dossier'], e['taille']) for e in r['entrees']], [('a', True, None), ('b.txt', False, 3)])
+            self.assertEqual(agent.gestion(json.dumps({'objet': 'fichiers', 'op': 'lister', 'chemin': 'relatif'})), (1, 'chemin absolu attendu'))
+            self.assertEqual(agent.gestion(json.dumps({'objet': 'fichiers', 'op': 'supprimer', 'chemin': d}))[0], 1, 'jamais un dossier plein')
+            self.assertEqual(agent.gestion(json.dumps({'objet': 'fichiers', 'op': 'supprimer', 'chemin': os.path.join(d, 'b.txt')}))[0], 0)
+            self.assertEqual(agent.gestion(json.dumps({'objet': 'fichiers', 'op': 'telecharger', 'chemin': '/etc/hostname', 'transfert': 'x'}))[0], 1)
+        finally:
+            shutil.rmtree(d)
+
+    def test_gestion_processus_et_services(self):
+        rc, out = agent.gestion(json.dumps({'objet': 'processus', 'op': 'lister'}))
+        self.assertEqual(rc, 0)
+        self.assertTrue(any(p['pid'] == os.getpid() for p in json.loads(out)['processus']))
+        self.assertEqual(agent.gestion(json.dumps({'objet': 'processus', 'op': 'tuer', 'pid': os.getpid()})), (1, 'processus refusé'))
+        self.assertEqual(agent.gestion(json.dumps({'objet': 'services', 'op': 'arreter', 'nom': 'ssh;id'})), (1, 'nom de service refusé'))
+        self.assertEqual(agent.gestion(json.dumps({'objet': 'disque', 'op': 'formater'})), (1, 'objet inconnu'))
+        l = agent.analyser_systemctl('ssh.service loaded active running OpenBSD Secure Shell server\ncron.service loaded inactive dead Regular background program\n')
+        self.assertEqual(l[0], {'nom': 'ssh', 'affichage': 'OpenBSD Secure Shell server', 'etat': 'running', 'demarrage': 'active'})
+        self.assertEqual(l[1]['etat'], 'dead')
+        self.assertEqual(agent.analyser_launchctl('PID\tStatus\tLabel\n123\t0\tcom.example.a\n-\t0\tcom.example.b\n'),
+                         [{'nom': 'com.example.a', 'affichage': '', 'etat': 'running', 'demarrage': ''},
+                          {'nom': 'com.example.b', 'affichage': '', 'etat': 'stopped', 'demarrage': ''}])
+
+    def test_moniteurs(self):
+        nom = agent.psutil.Process().name()
+        r = agent.evaluer_moniteurs([
+            {'id': 'a', 'type': 'processus', 'params': {'nom': nom}},
+            {'id': 'b', 'type': 'processus', 'params': {'nom': nom, 'absent': True}},
+            {'id': 'c', 'type': 'volume', 'params': {'chemin': '/', 'max': 100}},
+            {'id': 'd', 'type': 'service', 'params': {'nom': 'x; id'}},
+            {'id': 'e', 'type': 'inconnu', 'params': {}},
+        ])
+        self.assertEqual([(x['id'], x['ok']) for x in r], [('a', True), ('b', False), ('c', True)])
+
+
 if __name__ == '__main__':
     unittest.main()

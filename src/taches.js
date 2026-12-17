@@ -7,8 +7,9 @@
 // écrite en clair). Un agent ne relève et ne répond qu'à SES tâches : l'agent
 // est identifié par son jeton, jamais par un nom qu'il choisit.
 import { nouvelleRef, secondes, transaction } from './base.js';
+import { chargeCorrectifs } from './correctifs.js';
 
-export const KINDS = new Set(['cmd', 'install', 'uninstall', 'inventory', 'update', 'wol', 'eteindre', 'redemarrer', 'reveil-prep', 'preparer-ecran', 'agent-maj']);
+export const KINDS = new Set(['cmd', 'install', 'uninstall', 'inventory', 'update', 'wol', 'eteindre', 'redemarrer', 'reveil-prep', 'preparer-ecran', 'agent-maj', 'correctifs', 'script', 'gestion']);
 // Gestes sur le système, créés par leurs seules routes (admin sous renfort) :
 // arrêter, redémarrer, préparer le réveil par le réseau, préparer l'écran.
 // Aucune charge : l'agent sait quoi faire. « agent-maj » (mise à jour de
@@ -30,8 +31,52 @@ export function chargeRefusee(kind, payload) {
   if (kind === 'install' || kind === 'uninstall') return PAQUET.test(payload) ? null : 'Nom de paquet invalide.';
   if (kind === 'cmd') return payload ? null : 'Commande manquante.';
   if (SYSTEME.includes(kind)) return payload ? 'Ce geste ne prend aucune charge.' : null;
+  if (kind === 'correctifs') return chargeCorrectifs(payload);
+  if (kind === 'script') return chargeScript(payload);
+  if (kind === 'gestion') return chargeGestion(payload);
   if (kind === 'agent-maj') return /^[0-9a-f]{64}$/.test(payload) ? null : 'Empreinte du code de l\'agent attendue.';
   return 'Type de tâche non admis.';
+}
+
+// Script de la bibliothèque : le texte, son langage, ses paramètres (passés en
+// variables d'environnement NEXARC_<NOM>, jamais recopiés dans le texte).
+export const LANGAGES = ['powershell', 'cmd', 'bash', 'sh', 'python'];
+export const NOM_PARAM = /^[A-Z][A-Z0-9_]{0,30}$/;
+export const SCRIPT_MAX = 64 * 1024;
+export function chargeScript(payload) {
+  let p;
+  try { p = JSON.parse(payload); } catch { return 'Charge de script illisible.'; }
+  if (!p || typeof p !== 'object' || !LANGAGES.includes(p.langage)) return 'Langage de script non admis.';
+  if (typeof p.contenu !== 'string' || !p.contenu.trim() || p.contenu.length > SCRIPT_MAX) return 'Script vide ou trop long.';
+  const params = p.params ?? {};
+  if (typeof params !== 'object' || Array.isArray(params) || Object.keys(params).length > 20) return 'Paramètres invalides.';
+  for (const [k, v] of Object.entries(params)) if (!NOM_PARAM.test(k) || typeof v !== 'string' || v.length > 2000 || v.includes('\0')) return `Paramètre ${k} invalide.`;
+  if (p.delai != null && !(Number.isInteger(p.delai) && p.delai >= 10 && p.delai <= 3600)) return 'Délai entre 10 s et 1 h.';
+  return null;
+}
+
+// Gestionnaires à distance : fichiers, processus, services. Une liste fermée
+// d'opérations, chacune avec ses seuls champs.
+export const GESTION = {
+  fichiers: { lister: ['chemin'], supprimer: ['chemin'], telecharger: ['chemin', 'transfert'], deposer: ['chemin', 'transfert'], dossier: ['chemin'] },
+  processus: { lister: [], tuer: ['pid'] },
+  services: { lister: [], demarrer: ['nom'], arreter: ['nom'], redemarrer: ['nom'] },
+};
+export const NOM_SERVICE = /^[A-Za-z0-9][A-Za-z0-9 ._@:-]{0,120}$/;
+export function chargeGestion(payload) {
+  let p;
+  try { p = JSON.parse(payload); } catch { return 'Charge illisible.'; }
+  const ops = GESTION[p?.objet];
+  if (!ops || !ops[p.op]) return 'Opération non admise.';
+  for (const k of Object.keys(p)) if (!['objet', 'op', ...ops[p.op]].includes(k)) return 'Champ inconnu.';
+  for (const k of ops[p.op]) {
+    const v = p[k];
+    if (k === 'pid' && !(Number.isInteger(v) && v > 0 && v < 2 ** 31)) return 'PID invalide.';
+    if (k === 'chemin' && (typeof v !== 'string' || !v || v.length > 1024 || v.includes('\0'))) return 'Chemin invalide.';
+    if (k === 'nom' && (typeof v !== 'string' || !NOM_SERVICE.test(v))) return 'Nom de service invalide.';
+    if (k === 'transfert' && (typeof v !== 'string' || !/^[A-Za-z0-9_-]{16,32}$/.test(v))) return 'Transfert invalide.';
+  }
+  return null;
 }
 
 export class Taches {
@@ -42,11 +87,11 @@ export class Taches {
 
   // auteur : ce qui s'affiche (identifiant, « hub »), auteurCompte : le compte
   // du socle, qui permet d'exporter et d'effacer ce qui se rattache à lui.
-  creer(machineId, { kind, payload = '', auteur, auteurCompte = null, sensible = false }) {
+  creer(machineId, { kind, payload = '', auteur, auteurCompte = null, sensible = false, lot = null }) {
     const ref = nouvelleRef();
     const t = secondes();
-    this.db.prepare(`INSERT INTO taches(ref, machine_id, kind, payload, sensible, status, cree, auteur, auteur_compte)
-      VALUES(?,?,?,?,?,'attente',?,?,?)`).run(ref, machineId, kind, payload, sensible ? 1 : 0, t, auteur || null, auteurCompte);
+    this.db.prepare(`INSERT INTO taches(ref, machine_id, kind, payload, sensible, status, cree, auteur, auteur_compte, lot)
+      VALUES(?,?,?,?,?,'attente',?,?,?,?)`).run(ref, machineId, kind, payload, sensible ? 1 : 0, t, auteur || null, auteurCompte, lot);
     // Trace d'exécution : toujours traçable, jamais le contenu d'une commande libre.
     this.journal?.ecrire({ acteur: auteurCompte || auteur || null, action: 'tache.creee', objet: this.parc.machine(machineId)?.host || null, details: { kind, ...(sensible ? {} : { apercu: String(payload).slice(0, 80) }) } });
     try { this.surCreation?.(machineId); } catch { /* la relève ordinaire la prendra */ }
@@ -98,7 +143,7 @@ export class Taches {
   // Toutes les tâches d'un passage, ou aucune : un passage interrompu ne laisse
   // pas la moitié du parc servie et l'automatisation marquée comme faite.
   lancer(row, { acteur = null, now = secondes() } = {}) {
-    const sensible = row.kind === 'cmd';
+    const sensible = row.kind === 'cmd' || row.kind === 'script';
     const ids = transaction(this.db, () => {
       const cibles = this.ciblesDe(row);
       for (const mid of cibles) {

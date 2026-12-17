@@ -34,6 +34,13 @@ Commercial RMM tools are expensive and send your fleet data to someone else's cl
 - **Security posture** — antivirus, firewall, disk encryption and patch status, with a risk score per machine.
 - **Sites / groups** — organize machines by site, customer or VLAN.
 - **Remote tasks & automations** — inventory, install, uninstall, update, wake; scheduled tasks on any group.
+- **Detailed hardware** — manufacturer, model and serial, motherboard and BIOS, CPU, memory modules per slot, physical disks with health, GPUs, monitors, battery; a hardware change raises an alert.
+- **Patch management** — policies per target (site, OS, machine) with deployment rings, approval (automatic, security only, manual), maintenance windows, categories (security, system, third-party apps through winget, Homebrew or the package manager) and reboot when required. Approve, decline or push any reported update.
+- **Script library** — PowerShell, cmd, bash, sh and Python scripts with parameters (passed as `NEXARC_<NAME>` environment variables), run on a machine, a site or the whole fleet, with per-machine results.
+- **Monitoring** — services, processes, event logs (Windows and journald), volumes and thresholds (CPU, memory, disk for N minutes); a failing monitor opens an alert that clears itself.
+- **Remote managers** — processes (list, kill), services (start, stop, restart) and files (browse, download, upload up to 25 MB, new folder, delete) from the machine page.
+- **Reports** — inventory, compliance and patch reports as PDF or CSV.
+- **Per-customer access** — limit an account to some sites: it only sees and acts on their machines, alerts, tasks and reports.
 - **Alerts** — machine offline, antivirus missing, firewall off, disk not encrypted, security patches pending, disk full; live activity feed (SSE).
 - **Built-in consoles** — full-screen VNC (password never leaves the server), out-of-band interfaces (iDRAC, iLO, IPMI, JetKVM…) through a filtering reverse proxy, MeshCentral remote desktop.
 - **Remote control through the agent** — screen and terminal of every machine (Windows, macOS, Linux with or without a display) over a connection the agent opens itself: no inbound port on the machines. The agent installs and configures the local screen server. Admin only, with recent re-authentication, every session logged.

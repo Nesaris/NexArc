@@ -3,7 +3,7 @@
   "manifestVersion": 1,
   "id": "nexarc",
   "name": "NEXARC",
-  "version": "2.12.0",
+  "version": "2.13.0",
   "description": "Le parc sous les yeux : agents d'inventaire, tâches distantes, correctifs, consoles intégrées et réveil des machines — auto-hébergé, sur le socle commun.",
   "icon": "shield",
   "repository": "https://github.com/CodexX64/nexarc",
@@ -60,7 +60,7 @@
       "key": "IMAGE_TAG",
       "label": "Version de l'image",
       "type": "string",
-      "default": "2.12.0",
+      "default": "2.13.0",
       "help": "Étiquette de l'image publiée sur ghcr.io."
     },
     {
@@ -140,6 +140,33 @@
       "max": 100,
       "advanced": true,
       "help": "Le score ne compte que des défauts constatés par l'agent (antivirus, pare-feu, chiffrement, correctifs de sécurité)."
+    },
+    {
+      "key": "NEXARC_ALERT_DISK_WEAR_PERCENT",
+      "label": "Alerte : usure d'un SSD à (%)",
+      "type": "number",
+      "default": 90,
+      "min": 50,
+      "max": 100,
+      "advanced": true
+    },
+    {
+      "key": "NEXARC_ALERT_BATTERY_PERCENT",
+      "label": "Alerte : batterie sous (% de sa capacité d'origine, 0 = désactivée)",
+      "type": "number",
+      "default": 60,
+      "min": 0,
+      "max": 100,
+      "advanced": true
+    },
+    {
+      "key": "NEXARC_ALERT_HARDWARE_DAYS",
+      "label": "Alerte : matériel modifié pendant (jours, 0 = désactivée)",
+      "type": "number",
+      "default": 7,
+      "min": 0,
+      "max": 90,
+      "advanced": true
     },
     {
       "key": "NEXARC_MESH_URL",

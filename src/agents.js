@@ -12,6 +12,7 @@ import { sha256hex } from '../socle/src/index.js';
 import { nouvelleRef, secondes, transaction } from './base.js';
 import { normaliserMac } from './wol.js';
 import { suiviCorrectifs } from './alertes.js';
+import { differences } from './materiel.js';
 
 const CODE_TTL_MS = 60 * 60e3;       // un code d'inscription vaut une heure
 const JETON_TTL_MS = 24 * 3600e3;    // un jeton minté attend une remontée un jour
@@ -150,6 +151,7 @@ export class Agents {
     this.synapse?.machineEnrolee(m.host, m.os, m.site, m.ip || '');
     this.flux?.(this.parc.pousser(`Nouvel agent enrôlé : ${m.host}.`, body.ip || ''));
     this.alertes?.evaluer(m.id, now);
+    this.supervision?.relever(this.parc.machine(m.id), body.moniteurs, now);
     return { ok: true };
   }
 
@@ -169,6 +171,7 @@ export class Agents {
     this.appliquerInventaire(this.parc.machine(m.id), body, now);
     if (revenu) this.synapse?.machineRevenue(m.host, m.site);
     this.alertes?.evaluer(m.id, now);
+    this.supervision?.relever(this.parc.machine(m.id), body.moniteurs, now);
     return { ok: true };
   }
 
@@ -176,6 +179,15 @@ export class Agents {
   // schéma, on borne encore la taille sérialisée avant de l'écrire.
   appliquerInventaire(m, body, now) {
     if (body.inventory !== undefined && body.inventory !== null) {
+      let ancien = null; try { ancien = m.inventory ? JSON.parse(m.inventory) : null; } catch { ancien = null; }
+      const changes = differences(ancien, body.inventory);
+      const ins = this.db.prepare('INSERT INTO materiel_hist(machine_id, type, texte, at) VALUES(?,?,?,?)');
+      for (const c of changes) ins.run(m.id, c.type, c.texte, now);
+      if (changes.length) {
+        // Au plus 200 lignes par machine : l'historique ne grossit pas sans fin.
+        this.db.prepare('DELETE FROM materiel_hist WHERE machine_id = ? AND id NOT IN (SELECT id FROM materiel_hist WHERE machine_id = ? ORDER BY id DESC LIMIT 200)').run(m.id, m.id);
+        this.flux?.(this.parc.pousser(`Matériel modifié sur ${m.host} : ${changes[0].texte}${changes.length > 1 ? ` (+${changes.length - 1})` : ''}.`, ''));
+      }
       this.db.prepare('UPDATE machines SET inventory=?, inv_at=? WHERE id=?')
         .run(JSON.stringify(body.inventory).slice(0, 60000), now, m.id);
       let mac = '';

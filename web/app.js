@@ -66,55 +66,119 @@ ajouterPictos({
   retour: '<path d="M15 6l-6 6 6 6"/>',
   dossier: '<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
   loupe: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
+  accueil: '<path d="M3 10.5 12 3l9 7.5M5 9v11h5v-6h4v6h5V9"/>',
+  immeuble: '<path d="M5 21V4h9v17M14 9h5v12M3 21h18M8 8h3M8 12h3M8 16h3"/>',
+  fenetres: '<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/>',
+  portable: '<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/>',
+  horsligne: '<path d="M2 8.5a15 15 0 0 1 5-3M22 8.5A15 15 0 0 0 11 4.6M5 12a10 10 0 0 1 3-2M19 12a10 10 0 0 0-4-2.4M8.5 15.5a5 5 0 0 1 7 0M12 19h.01M3 3l18 18"/>',
+  monte: '<path d="M7 17 17 7M9 7h8v8"/>',
+  actions: '<circle cx="5.5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="18.5" cy="12" r="1.3"/>',
+  code: '<path d="m8.5 7-5 5 5 5M15.5 7l5 5-5 5M13.5 4.5l-3 15"/>',
+  pouls: '<path d="M3 12h4l2.5-6 4 12 2.5-6H21"/>',
+  document: '<path d="M6.5 3.5h7l4 4v13h-11z"/><path d="M13.5 3.5v4h4M9 12.5h6M9 16h6"/>',
 });
 
 const stage = h('div', { class: 'stage' });
 const navs = {};
 const PAGES = {
-  over: { titre: 'Tableau de bord', ic: 'parc', groupe: 'Supervision', rendre: pageOverview },
-  parcs: { titre: 'Parcs', ic: 'dossier', groupe: 'Supervision', rendre: pageParcs },
-  machines: { titre: 'Postes', ic: 'parc', groupe: 'Supervision', rendre: pageMachines },
-  alertes: { titre: 'Alertes', ic: 'alerte2', groupe: 'Supervision', rendre: pageAlertes },
-  correctifs: { titre: 'Correctifs', ic: 'correctif', groupe: 'Sécurité', rendre: pageCorrectifs },
-  autos: { titre: 'Automatisations', ic: 'eclair', groupe: 'Sécurité', rendre: pageAutos },
-  reglages: { titre: 'Réglages', ic: 'reglages', groupe: 'Système', rendre: pageReglages },
-  securite: { titre: 'Sécurité', ic: 'cadenas', groupe: 'Système', rendre: () => pageSecurite(api, { service: SERVICE, confidentialite: '/confidentialite.txt' }) },
-  ...(admin ? { comptes: { titre: 'Comptes', ic: 'utilisateurs', groupe: 'Système', rendre: () => pageComptes(api, { service: SERVICE }) } } : {}),
+  over: { titre: 'Tableau de bord', ic: 'accueil', rendre: pageOverview },
+  machines: { titre: 'Postes', ic: 'ecran2', rendre: pageMachines },
+  alertes: { titre: 'Alertes', ic: 'alerte2', rendre: pageAlertes },
+  correctifs: { titre: 'Correctifs', ic: 'bouclier', rendre: async () => (await rmm()).pageCorrectifs() },
+  scripts: { titre: 'Scripts', ic: 'code', rendre: async () => (await rmm()).pageScripts() },
+  supervision: { titre: 'Supervision', ic: 'pouls', rendre: async () => (await rmm()).pageSupervision() },
+  autos: { titre: 'Automatisations', ic: 'terminal', rendre: pageAutos },
+  rapports: { titre: 'Rapports', ic: 'document', rendre: async () => (await rmm()).pageRapports() },
+  parcs: { titre: 'Parcs', ic: 'immeuble', rendre: pageParcs },
+  reglages: { titre: 'Réglages', ic: 'reglages', rendre: pageReglages },
+  securite: { titre: 'Sécurité', ic: 'cadenas', rendre: () => pageSecurite(api, { service: SERVICE, confidentialite: '/confidentialite.txt' }) },
+  ...(admin ? { comptes: { titre: 'Comptes', ic: 'utilisateurs', rendre: () => pageComptes(api, { service: SERVICE }) } } : {}),
+  ...(admin ? { acces: { titre: 'Accès par client', ic: 'cadenas', rendre: async () => (await rmm()).pageAcces() } } : {}),
 };
+// Correctifs, scripts, supervision, rapports, accès et gestionnaires : chargés
+// au premier passage (même version que app.js, pour le cache).
+let rmmP = null;
+const rmm = () => rmmP ||= import(`/rmm.js${new URL(import.meta.url).search}`)
+  .then(x => x.creerRmm({ api, E, admin, peutAgir, aller, ageDe, champParc, cibleTexte }))
+  .catch(e => { rmmP = null; throw e; });
 
-const E = { machines: [], alertes: [], patches: [], autos: [], parcs: [], feed: [], interval: 30, mesh: false, courante: null, filtre: 'all' };
+const E = { machines: [], alertes: [], patches: [], autos: [], parcs: [], feed: [], interval: 30, mesh: false, courante: null, filtre: 'all', periode: 21 };
 
 function lien(k) {
   const p = PAGES[k];
   // aria-label stable : le badge de compteur ne doit pas polluer le nom du bouton.
-  return (navs[k] = h('button', { class: 'nav', type: 'button', 'aria-label': p.titre, onclick: () => aller(k) }, icone(p.ic), h('span', { text: p.titre })));
+  return (navs[k] = h('button', { class: 'nav', type: 'button', title: p.titre, 'aria-label': p.titre, onclick: () => aller(k) }, icone(p.ic), h('span', { text: p.titre })));
 }
 function groupe(nom, cles) {
   const items = cles.filter(k => PAGES[k]);
   return items.length ? h('div', { class: 'grp' }, h('span', { text: nom }), items.map(lien)) : null;
 }
-const railOnline = h('b', { text: '—' });
+const initiales = moi.identifiant.replace(/@.*/, '').split(/[.\s_-]+/).filter(Boolean).slice(0, 2).map(x => x[0]).join('').toUpperCase() || moi.identifiant.slice(0, 2).toUpperCase();
+const ROLES = { admin: 'Administrateur', membre: 'Membre', lecture: 'Lecture seule' };
+const railOnline = h('b', { class: 'mono', text: '—' });
 const railBar = h('i');
-const app = h('div', { class: 'app' },
+const crumb = h('b', { text: 'Tableau de bord' });
+const cloche = h('button', { class: 'ghost nx-cloche', type: 'button', title: 'Alertes', 'aria-label': 'Alertes', onclick: () => aller('alertes') }, icone('alerte2'), h('span', { class: 'nx-point', hidden: true }));
+const app = h('div', { class: 'app nx' },
   h('nav', { class: 'rail', 'aria-label': 'Navigation' },
-    h('div', { class: 'mark' }, logoTexte(24), h('i', { class: 'pulse' })),
-    groupe('Supervision', ['over', 'parcs', 'machines', 'alertes']),
-    groupe('Sécurité', ['correctifs', 'autos']),
-    groupe('Système', ['reglages', 'securite', 'comptes']),
+    h('div', { class: 'mark' }, h('span', { class: 'nx-mk' }, logoMarque(16)), h('b', { text: 'NEXARC' }), h('i', { class: 'pulse' })),
+    groupe('Général', ['over', 'machines', 'alertes']),
+    groupe('Outils', ['correctifs', 'scripts', 'supervision', 'autos', 'rapports']),
+    groupe('Organisation', ['parcs']),
+    groupe('Système', ['reglages', 'securite', 'comptes', 'acces']),
     h('div', { class: 'railcard' },
-      h('div', { class: 'row' }, icone('jauge', 14), h('span', { class: 'tronque', text: 'En ligne' }), railOnline),
-      h('div', { class: 'bar' }, railBar),
-      h('div', { class: 'row mt11' }, icone('utilisateurs', 14), h('span', { class: 'tronque', text: moi.identifiant })),
-      h('button', { class: 'btn sm flat plein', type: 'button', onclick: async () => { await api.post('/api/compte/deconnexion'); location.reload(); } }, icone('sortie', 14), 'Se déconnecter'))),
+      h('div', { class: 'row' }, h('span', { class: 'tronque nx-fort', text: 'Postes en ligne' }), railOnline),
+      h('div', { class: 'bar nx-jauge' }, railBar),
+      peutAgir ? h('button', { class: 'btn sm plein', type: 'button', onclick: () => dialogueInscription(false) }, icone('plus', 14), 'Ajouter un poste') : null),
+    h('div', { class: 'nx-moi' },
+      h('span', { class: 'who', text: initiales }),
+      h('span', { class: 'nx-moi-t' }, h('b', { class: 'tronque', text: moi.identifiant }), h('small', { text: ROLES[moi.role] || moi.role })),
+      h('button', { class: 'ghost', type: 'button', title: 'Se déconnecter', 'aria-label': 'Se déconnecter', onclick: async () => { await api.post('/api/compte/deconnexion'); location.reload(); } }, icone('sortie', 15)))),
   h('div', { class: 'voile-rail', onclick: () => app.classList.remove('menu-ouvert') }),
   h('main', { class: 'main' },
     h('header', { class: 'top' },
       h('button', { class: 'ghost menu', type: 'button', 'aria-label': 'Menu', onclick: () => app.classList.toggle('menu-ouvert') }, icone('menu')),
-      h('div', { class: 'topright' }, basculeTheme(), h('div', { class: 'who', title: moi.identifiant, text: moi.identifiant.slice(0, 2).toUpperCase() }))),
+      h('div', { class: 'nx-crumb' }, h('span', { text: 'NEXARC / ' }), crumb),
+      h('button', { class: 'nx-cmd', type: 'button', 'aria-label': 'Rechercher un poste', onclick: () => chercher() }, icone('loupe', 15), h('span', { text: 'Rechercher un poste ou une adresse' }), h('kbd', { text: 'Ctrl K' })),
+      h('div', { class: 'topright' },
+        h('button', { class: 'ghost nx-cmd-m', type: 'button', 'aria-label': 'Rechercher', onclick: () => chercher() }, icone('loupe')),
+        basculeTheme(), cloche,
+        h('div', { class: 'who', title: moi.identifiant, text: initiales }))),
     stage));
 document.body.append(app);
 // Le menu à gauche, en haut, en bas ou à droite : réglé dans le Hub, ou par chacun (bouton de la barre du haut, appui long sur le menu).
 installerDisposition({ rail: app.querySelector('nav.rail') });
+window.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !document.querySelector('.voile')) { e.preventDefault(); chercher(); }
+});
+
+// Recherche d'un poste (Ctrl K) : nom, adresse, système ou parc ; Entrée ouvre le premier.
+function chercher() {
+  const precedent = document.activeElement;
+  const q = h('input', { class: 'field', type: 'search', placeholder: 'Nom, adresse, système ou parc', 'aria-label': 'Rechercher un poste', autocomplete: 'off' });
+  const liste = h('div', { class: 'choix-liste', role: 'listbox', 'aria-label': 'Postes' });
+  const fermer = () => { voile.remove(); window.removeEventListener('keydown', clavier, true); precedent?.focus?.(); };
+  const clavier = e => {
+    if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); fermer(); }
+    else if (e.key === 'Enter' && document.activeElement === q) { e.preventDefault(); liste.querySelector('button')?.click(); }
+    else if (e.key === 'ArrowDown' && document.activeElement === q) { e.preventDefault(); liste.querySelector('button')?.focus(); }
+  };
+  const peindre = () => {
+    const t = q.value.trim().toLowerCase();
+    const trouves = E.machines.filter(m => !t || [m.host, m.ip, m.os, m.site].some(v => String(v || '').toLowerCase().includes(t))).slice(0, 40);
+    liste.replaceChildren(...(trouves.length ? trouves.map(m => h('button', { class: 'choix', type: 'button', role: 'option', onclick: () => { fermer(); aller('detail', { ref: m.id }); } },
+      h('span', { class: 'itile' }, icone(osIcone(m.oskind), 15)), h('span', { class: 'choix-t' }, h('b', { text: m.host }), h('small', { text: [m.ip, m.os, m.site].filter(Boolean).join(' · ') })), tagEtat(m)))
+      : [h('p', { class: 'hint', text: 'Aucun poste ne correspond.' })]));
+  };
+  q.addEventListener('input', peindre);
+  const boite = h('div', { class: 'dialogue choix-parc', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Rechercher un poste' },
+    h('div', { class: 'choix-cherche' }, icone('loupe', 15), q), liste);
+  const voile = h('div', { class: 'voile', onclick: e => { if (e.target === voile) fermer(); } }, boite);
+  peindre();
+  document.body.append(voile);
+  window.addEventListener('keydown', clavier, true);
+  q.focus();
+}
 
 // Pages hors du rail : la fiche d'un poste (sous Postes), celle d'un parc (sous Parcs).
 const SOUS_PAGES = { detail: { rail: 'machines', rendre: ref => pageDetail(ref) }, parc: { rail: 'parcs', rendre: ref => pageParc(ref) } };
@@ -124,6 +188,7 @@ async function aller(k, { ref } = {}) {
   const sous = SOUS_PAGES[k];
   for (const [n, b] of Object.entries(navs)) b.classList.toggle('on', n === (sous ? sous.rail : k));
   app.classList.remove('menu-ouvert');
+  crumb.textContent = sous ? PAGES[sous.rail].titre : PAGES[k].titre;
   if (sous) E.courante = ref;
   history.replaceState(null, '', '#' + k + (sous && ref ? '/' + ref : ''));
   stage.replaceChildren(sous ? await sous.rendre(ref) : await PAGES[k].rendre());
@@ -140,11 +205,12 @@ function appliquerEtat(st) {
   const online = E.machines.filter(m => m.online).length, total = E.machines.filter(m => m.source === 'agent').length || 1;
   railOnline.textContent = `${online} / ${E.machines.filter(m => m.source === 'agent').length}`;
   railBar.style.width = Math.round(online / total * 100) + '%';
-  for (const k of ['over', 'parcs', 'machines', 'alertes', 'correctifs']) if (navs[k]) majCompteur(k);
+  for (const k of ['parcs', 'machines', 'alertes', 'correctifs']) if (navs[k]) majCompteur(k);
+  cloche.querySelector('.nx-point').hidden = !alertesOuvertes().length;
   // Re-rendu automatique seulement des vues sans saisie en cours (la liste des
   // postes garde son filtre et sa recherche ; la fiche, son onglet).
   const p = location.hash.slice(1).split('/')[0];
-  if (['over', 'parcs', 'parc', 'alertes', 'correctifs', 'autos'].includes(p)) aller(p, { ref: E.courante });
+  if (['over', 'parcs', 'parc', 'alertes', 'autos'].includes(p)) aller(p, { ref: E.courante });
   // La fiche garde son onglet : seuls ses boutons d'action suivent (agent
   // connecté, écran prêt, machine allumée).
   if (p === 'detail') {
@@ -157,7 +223,10 @@ function majCompteur(k) {
   const n = { parcs: E.parcs.length, machines: E.machines.length, alertes: alertesOuvertes().length, correctifs: E.patches.length }[k];
   const b = navs[k]?.querySelector('.cnt');
   if (n === undefined) return;
-  if (b) b.textContent = n; else navs[k].append(h('span', { class: 'cnt', text: String(n) }));
+  const el = b || navs[k].appendChild(h('span', { class: 'cnt' }));
+  el.textContent = String(n);
+  el.classList.toggle('hot', k === 'alertes' && n > 0);
+  el.hidden = !n && k !== 'machines';
 }
 
 function osIcone(k) { return { srv: 'serveur', lin: 'terminal', mac: 'ecran2', hw: 'serveur' }[k] || 'ecran2'; }
@@ -184,40 +253,318 @@ function ligneMachine(m, avecOs) {
   return tr;
 }
 
-async function pageOverview() {
-  const online = E.machines.filter(m => m.online);
-  const agents = E.machines.filter(m => m.source === 'agent');
-  const cpuMoy = online.length ? Math.round(online.reduce((s, m) => s + m.cpu, 0) / online.length) : 0;
-  const critVuln = E.patches.filter(p => p.crit === 'Critique');
-  const fig = (ic, tuile, lbl, val, delta) => h('div', { class: 'fig' }, h('div', { class: 'tile ' + tuile }, icone(ic)), h('span', { text: lbl }), h('strong', { text: val }), h('div', { class: 'delta', text: delta }));
-  const watch = online.slice().sort((a, b) => b.risk - a.risk).slice(0, 5);
-  return h('div', { class: 'page' },
-    h('div', { class: 'headrow' }, h('div', {}, h('h1', { class: 'title', text: 'Tableau de bord' }), h('p', { class: 'lede', text: `Parc de ${agents.length} poste${agents.length > 1 ? 's' : ''} supervisé${agents.length > 1 ? 's' : ''}. Collecte toutes les ${E.interval} s.` })),
-      h('div', { class: 'actions' }, peutAgir ? h('button', { class: 'btn', type: 'button', onclick: async () => { try { appliquerEtat(await api.post('/api/collect')); toast('Collecte lancée.'); } catch (e) { toast(e.message, true); } } }, icone('correctif', 15), 'Lancer une collecte') : null,
-        peutAgir ? h('button', { class: 'btn solid', type: 'button', onclick: () => dialogueInscription(false) }, icone('plus', 15), 'Ajouter un poste') : null)),
-    h('div', { class: 'figs' },
-      fig('jauge', '', 'Postes en ligne', `${online.length}`, `sur ${agents.length}`),
-      fig('alerte2', 'warn', 'Alertes ouvertes', String(alertesOuvertes().length), alertesOuvertes().filter(a => a.sev === 'crit').length + ' critiques'),
-      fig('bouclier', 'warn', 'Correctifs critiques', String(critVuln.length), critVuln.reduce((s, p) => s + p.c, 0) + ' postes'),
-      fig('puce', '', 'Charge CPU moyenne', cpuMoy + ' %', 'postes en ligne')),
-    h('div', { class: 'split' },
-      h('div', { class: 'card' }, h('header', {}, h('h2', { text: 'À surveiller' }), h('button', { class: 'btn sm flat', type: 'button', onclick: () => aller('machines') }, 'Tous les postes', icone('fleche', 14))),
-        h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', { text: 'Poste' }), h('th', { class: 'cache-m', text: 'Parc' }), h('th', { class: 'cache-s', text: 'Risque' }), h('th', { text: 'État' }))),
-          h('tbody', {}, watch.length ? watch.map(m => ligneMachine(m, false)) : h('tr', {}, h('td', { colspan: 4, class: 'vide', text: 'Aucun poste en ligne.' })))))),
-      h('div', { class: 'card' }, h('header', {}, h('h2', { text: 'Activité récente' }), h('span', { class: 'note', text: 'flux temps réel' })), carteFeed())));
+// Tableau de bord : ce que dit le parc maintenant (postes, systèmes, alertes,
+// tâches, conformité) et ce qui demande la main. Tout vient de /api/state et
+// /api/tendances : aucun chiffre n'est inventé, une série vide se dit vide.
+const FAMILLES = [
+  { cle: 'win', nom: 'Windows', ic: 'fenetres', de: m => m.oskind === 'win' },
+  { cle: 'mac', nom: 'macOS', ic: 'portable', de: m => m.oskind === 'mac' },
+  { cle: 'lin', nom: 'Linux et serveurs', ic: 'serveur', de: m => m.oskind === 'lin' || m.oskind === 'srv' },
+];
+const estServeur = m => m.oskind === 'srv' || /server|serveur/i.test(m.os || '');
+const nombre = n => Number(n).toLocaleString('fr-FR');
+const pct = (a, b) => b ? Math.round(a / b * 1000) / 10 : 0;
+let tendances = null, tendancesPeriode = 0, tendancesLu = 0;
+async function lireTendances() {
+  const jours = Math.max(E.periode, 7);
+  if (tendances && tendancesPeriode === jours && Date.now() - tendancesLu < 25000) return tendances;
+  try { tendances = await api.get(`/api/tendances?jours=${jours}`); tendancesPeriode = jours; tendancesLu = Date.now(); } catch { tendances = null; }
+  return tendances;
 }
 
-const feedBox = h('div', {});
+async function pageOverview() {
+  const agents = E.machines.filter(m => m.source === 'agent');
+  const online = agents.filter(m => m.online);
+  const horsLigne = agents.length - online.length;
+  const serveurs = agents.filter(estServeur).length;
+  const materiel = E.machines.filter(m => m.source === 'kvm').length;
+  const ouvertes = alertesOuvertes();
+  const t = await lireTendances();
+  return h('div', { class: 'page nx-over' },
+    h('section', { class: 'nx-head' },
+      h('div', {},
+        h('div', { class: 'nx-lbl' }, h('span', { class: 'nx-live' + (online.length ? '' : ' off') }), 'Postes en ligne'),
+        h('div', { class: 'nx-big' }, nombre(online.length), h('small', { text: '/' + nombre(agents.length) }),
+          agents.length ? h('span', { class: 'nx-delta' + (horsLigne ? ' bad' : ''), text: `${pct(online.length, agents.length)} %` }) : null),
+        h('div', { class: 'nx-sub' },
+          h('span', {}, icone('ecran2', 14), 'Postes de travail ', h('i', { text: nombre(agents.length - serveurs) })),
+          h('span', {}, icone('serveur', 14), 'Serveurs ', h('i', { text: nombre(serveurs) })),
+          h('span', {}, icone('horsligne', 14), 'Hors ligne ', h('i', { class: horsLigne ? 'bad' : '', text: nombre(horsLigne) })),
+          materiel ? h('span', {}, icone('puce', 14), 'Matériel ', h('i', { text: nombre(materiel) })) : null)),
+      peutAgir ? h('div', { class: 'nx-btns' },
+        h('button', { class: 'btn nx-p', type: 'button', onclick: () => dialogueInscription(false) }, icone('plus', 15), h('span', { class: 'lab', text: 'Ajouter un poste' })),
+        h('button', { class: 'btn', type: 'button', title: 'Lancer une collecte', onclick: async () => { try { appliquerEtat(await api.post('/api/collect')); toast('Collecte lancée.'); } catch (e) { toast(e.message, true); } } }, icone('correctif', 15), h('span', { class: 'lab', text: 'Lancer une collecte' })),
+        h('button', { class: 'btn', type: 'button', title: 'Correctifs', onclick: () => aller('correctifs') }, icone('bouclier', 15), h('span', { class: 'lab', text: 'Correctifs' }))) : null),
+    h('section', { class: 'nx-r nx-r1' },
+      ...FAMILLES.map(f => carteFamille(f, agents.filter(f.de))),
+      peutAgir ? h('button', { class: 'nx-add', type: 'button', onclick: () => dialogueInscription(false) },
+        h('span', { class: 'nx-plus' }, icone('plus', 16)), h('b', { text: 'Inscrire un poste' }), h('small', { text: 'Installer l\'agent sur Windows, macOS ou Linux' }))
+        : h('button', { class: 'nx-add', type: 'button', onclick: () => aller('parcs') }, h('span', { class: 'nx-plus' }, icone('immeuble', 16)), h('b', { text: `${E.parcs.length} parc${E.parcs.length > 1 ? 's' : ''}` }), h('small', { text: 'Voir les parcs' }))),
+    h('section', { class: 'nx-r nx-r2' }, carteAlertes(t, ouvertes), carteTaches(t)),
+    h('section', { class: 'nx-r nx-r3' }, carteActivite(), carteFlux(agents), carteConformite(agents)),
+    h('section', { class: 'nx-r' }, carteAttention(agents)));
+}
+
+function enTete(titre, ...droite) { return h('div', { class: 'nx-ch' }, h('h3', { text: titre }), ...droite); }
+const lienCarte = (texte, agir) => h('button', { class: 'nx-link', type: 'button', onclick: agir }, texte, icone('fleche', 12));
+function barreSplit(a, b, alerte = false) {
+  const el = h('div', { class: 'nx-split' }), i1 = h('i'), i2 = h('i', { class: alerte ? 'o' : '' });
+  i1.style.flex = String(a); i2.style.flex = String(b);
+  el.append(...(a ? [i1] : []), ...(b ? [i2] : []));
+  if (!a && !b) el.append(h('i', { class: 'vide' }));
+  return el;
+}
+function carteFamille(f, liste) {
+  const en = liste.filter(m => m.online).length, hors = liste.length - en;
+  const versions = [...new Set(liste.map(m => (m.os || '').replace(/^(Microsoft |Windows Server |Windows )/, f.cle === 'win' ? (/Server/.test(m.os) ? 'Srv ' : 'Win ') : '').replace(/ LTS$/, '')).filter(Boolean))].slice(0, 2).join(' · ');
+  const carte = h('button', { class: 'nx-card nx-os', type: 'button', onclick: () => { E.filtre = 'all'; aller('machines'); } },
+    h('div', { class: 't' }, h('span', { class: 'bx' }, icone(f.ic, 15)), h('span', { class: 'tronque', text: f.nom }), versions ? h('span', { class: 'mono tronque', text: versions }) : null),
+    h('div', { class: 'v', text: nombre(liste.length) }),
+    barreSplit(en, hors, hors > 0),
+    h('div', { class: 'd' }, h('span', { text: `${nombre(en)} en ligne` }), h('span', { class: hors ? 'bad' : (liste.length ? 'ok' : ''), text: liste.length ? (hors ? `${nombre(hors)} hors ligne` : 'tous en ligne') : 'aucun' })));
+  return carte;
+}
+
+// Alertes ouvertes et résolues, jour par jour : courbe, curseur, jours.
+function carteAlertes(t, ouvertes) {
+  const n = E.periode;
+  const o = t ? t.alertes.ouvertes.slice(-n) : [], r = t ? t.alertes.resolues.slice(-n) : [];
+  const total = o.reduce((a, b) => a + b, 0), res = r.reduce((a, b) => a + b, 0);
+  const debut = t ? t.debut + (t.jours - n) * 86400 : 0;
+  const seg = h('div', { class: 'nx-seg', role: 'tablist', 'aria-label': 'Période' }, [7, 21, 90].map(j => h('button', { type: 'button', role: 'tab', 'aria-selected': String(j === n), class: j === n ? 'on' : '', text: `${j} j`, onclick: () => { E.periode = j; aller('over'); } })));
+  const zone = h('div', { class: 'nx-lc' });
+  const jours = h('div', { class: 'nx-days' });
+  const carte = h('div', { class: 'nx-card' },
+    enTete('Alertes ouvertes et résolues', seg),
+    h('div', { class: 'nx-ch nx-ch2' },
+      h('div', { class: 'nx-fig' }, nombre(total), h('small', {}, `alerte${total > 1 ? 's' : ''} · `, h('span', { class: 'ok', text: total ? `${Math.min(100, pct(res, total))} % résolues` : `${ouvertes.length} ouverte${ouvertes.length > 1 ? 's' : ''}` }))),
+      h('div', { class: 'nx-leg' }, h('span', {}, h('i', { class: 'a' }), 'Ouvertes'), h('span', {}, h('i'), 'Résolues'))),
+    zone, n <= 21 ? jours : null);
+  if (!t) { zone.append(h('p', { class: 'vide', text: 'Historique indisponible.' })); return carte; }
+  const dateDe = i => new Date((debut + i * 86400) * 1000);
+  const libelle = i => dateDe(i).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+  let sel = o.length - 1;
+  const dessiner = () => {
+    const W = zone.clientWidth, H = zone.clientHeight;
+    if (!W || !H) return;
+    const PL = 28, PB = 24, PT = 8, N = o.length;
+    const max = Math.max(4, ...o, ...r), pas = Math.ceil(max / 4);
+    const haut = pas * 4;
+    const X = i => PL + i * (W - PL - 8) / Math.max(1, N - 1), Y = v => PT + (H - PT - PB) * (1 - v / haut);
+    const el = (tag, attrs, ...enf) => { const e = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); e.append(...enf); return e; };
+    const courbe = a => {
+      const p = a.map((v, i) => [X(i), Y(v)]), k = p.length, d = [], m = [];
+      if (k === 1) return `M${p[0][0]},${p[0][1]}`;
+      for (let i = 0; i < k - 1; i++) d.push((p[i + 1][1] - p[i][1]) / (p[i + 1][0] - p[i][0]));
+      m[0] = d[0]; m[k - 1] = d[k - 2]; for (let i = 1; i < k - 1; i++) m[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2;
+      let s2 = `M${p[0][0]},${p[0][1]}`;
+      for (let i = 0; i < k - 1; i++) { const hh = (p[i + 1][0] - p[i][0]) / 3; s2 += `C${p[i][0] + hh},${p[i][1] + m[i] * hh} ${p[i + 1][0] - hh},${p[i + 1][1] - m[i + 1] * hh} ${p[i + 1][0]},${p[i + 1][1]}`; }
+      return s2;
+    };
+    const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `Alertes sur ${N} jours : ${total} ouvertes, ${res} résolues` });
+    const grad = el('linearGradient', { id: 'nx-ga', x1: 0, y1: 0, x2: 0, y2: 1 }, el('stop', { offset: 0, class: 'nx-ga0' }), el('stop', { offset: 1, class: 'nx-ga1' }));
+    svg.append(el('defs', {}, grad));
+    for (let v = 0; v <= haut; v += pas) svg.append(el('line', { x1: PL, x2: W, y1: Y(v), y2: Y(v), class: v ? 'nx-grille' : 'nx-axe' }), el('text', { x: 0, y: Y(v) + 4, class: 'nx-tx mono' }, String(v)));
+    const reperes = [...new Set([0, Math.round((N - 1) / 3), Math.round(2 * (N - 1) / 3), N - 1])];
+    for (const i of reperes) svg.append(el('text', { x: X(i), y: H - 4, class: 'nx-tx', 'text-anchor': i === 0 ? 'start' : i === N - 1 ? 'end' : 'middle' }, libelle(i)));
+    const po = courbe(o);
+    svg.append(el('path', { d: `${po}L${X(N - 1)},${Y(0)}L${X(0)},${Y(0)}Z`, class: 'nx-aire' }), el('path', { d: courbe(r), class: 'nx-l2' }), el('path', { d: po, class: 'nx-l1' }));
+    const cur = el('g', {});
+    const tip = h('div', { class: 'nx-tip' });
+    const choisir = i => {
+      cur.replaceChildren(el('line', { x1: X(i), x2: X(i), y1: PT, y2: Y(0), class: 'nx-cur' }),
+        el('circle', { cx: X(i), cy: Y(r[i]), r: 4, class: 'nx-p2' }), el('circle', { cx: X(i), cy: Y(o[i]), r: 8, class: 'nx-halo' }), el('circle', { cx: X(i), cy: Y(o[i]), r: 4, class: 'nx-p1' }));
+      tip.replaceChildren(dateDe(i).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }),
+        h('div', { class: 'r' }, h('i', { class: 'a' }), 'Ouvertes', h('b', { text: String(o[i]) })), h('div', { class: 'r' }, h('i'), 'Résolues', h('b', { text: String(r[i]) })));
+      const ty = Math.min(Y(o[i]), Y(r[i])), dessous = ty < 76;
+      tip.style.left = Math.max(80, Math.min(W - 80, X(i))) + 'px';
+      tip.style.top = (dessous ? Math.max(Y(o[i]), Y(r[i])) : ty) + 'px';
+      tip.classList.toggle('dessous', dessous);
+      [...jours.children].forEach((b, k) => b.classList.toggle('on', k === i));
+    };
+    const proche = e => { const b = svg.getBoundingClientRect(); return Math.max(0, Math.min(N - 1, Math.round((e.clientX - b.left - PL) / ((W - PL - 8) / Math.max(1, N - 1))))); };
+    const cible = el('rect', { x: PL, y: 0, width: Math.max(0, W - PL), height: H, class: 'nx-hit' });
+    cible.addEventListener('pointermove', e => choisir(proche(e)));
+    cible.addEventListener('pointerdown', e => { sel = proche(e); choisir(sel); });
+    svg.addEventListener('pointerleave', () => choisir(sel));
+    svg.append(cur, cible);
+    zone.replaceChildren(svg, tip);
+    choisir(sel);
+  };
+  for (let i = 0; i < o.length && n <= 21; i++) jours.append(h('button', { type: 'button', title: libelle(i), text: String(dateDe(i).getDate()), onclick: () => { sel = i; dessiner(); } }));
+  new ResizeObserver(() => dessiner()).observe(zone);
+  return carte;
+}
+
+// Tâches exécutées par les agents sur les sept derniers jours.
+function carteTaches(t) {
+  const f = t ? t.taches.faites.slice(-7) : [], e = t ? t.taches.echecs.slice(-7) : [];
+  const parJour = f.map((v, i) => v + e[i]);
+  const total = parJour.reduce((a, b) => a + b, 0), echecs = e.reduce((a, b) => a + b, 0);
+  const max = Math.max(1, ...parJour);
+  const debut = t ? t.debut + (t.jours - 7) * 86400 : 0;
+  const barres = h('div', { class: 'nx-bars' });
+  parJour.forEach((v, i) => {
+    const fill = h('div', { class: 'fill' + (e[i] ? ' echec' : '') });
+    fill.style.height = (v ? Math.max(4, v / max * 100) : 0) + '%';
+    fill.style.setProperty('--i', i);
+    const jour = new Date((debut + i * 86400) * 1000);
+    const b = h('button', { class: 'nx-bar' + (i === parJour.length - 1 ? ' on' : ''), type: 'button', title: `${jour.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })} : ${v} tâche${v > 1 ? 's' : ''}${e[i] ? `, ${e[i]} en échec` : ''}`,
+      onclick: () => { barres.querySelectorAll('.nx-bar').forEach(x => x.classList.toggle('on', x === b)); } },
+    h('span', { class: 'val mono', text: String(v) }), h('div', { class: 'trk' }, fill), h('span', { class: 'dn', text: jour.toLocaleDateString('fr-FR', { weekday: 'short' }).replace('.', '') }));
+    barres.append(b);
+  });
+  return h('div', { class: 'nx-card nx-pb' },
+    enTete('Tâches exécutées', lienCarte('7 derniers jours', () => aller('autos'))),
+    h('div', { class: 'nx-fig' }, nombre(total), h('small', { text: `tâche${total > 1 ? 's' : ''}` })),
+    t ? barres : h('p', { class: 'vide', text: 'Historique indisponible.' }),
+    h('div', { class: 'nx-kv' },
+      h('div', {}, 'Réussite', h('b', { text: total ? `${pct(total - echecs, total)} %` : '—' })),
+      h('div', {}, 'Échecs', h('b', { class: echecs ? 'bad' : '', text: nombre(echecs) })),
+      h('div', {}, 'En attente', h('b', { text: t ? nombre(t.attente) : '—' }))));
+}
+
+function carteActivite() {
+  return h('div', { class: 'nx-card' }, enTete('Activité récente', lienCarte('Alertes', () => aller('alertes'))), carteFeed());
+}
+
+// Le parc par système, vers son état de mise à jour (flux proportionnels).
+function carteFlux(agents) {
+  const etats = [
+    { nom: 'À jour', de: m => m.online && !m.updates_n, cls: 'e0' },
+    { nom: 'À mettre à jour', de: m => m.online && m.updates_n > 0, cls: 'e1' },
+    { nom: 'Hors ligne', de: m => !m.online, cls: 'e2' },
+  ];
+  const src = FAMILLES.map(f => ({ ...f, liste: agents.filter(f.de) })).filter(f => f.liste.length);
+  const aJour = agents.filter(etats[0].de).length;
+  const carte = h('div', { class: 'nx-card' }, enTete('Parc par système et mise à jour', lienCarte('Correctifs', () => aller('correctifs'))),
+    h('div', { class: 'nx-fig' }, agents.length ? `${pct(aJour, agents.length)} %` : '—', h('small', { text: 'à jour et en ligne' })));
+  if (!agents.length) { carte.append(h('p', { class: 'vide', text: 'Aucun poste inscrit.' })); return carte; }
+  const el = (tag, attrs, ...enf) => { const e = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); e.append(...enf); return e; };
+  // Dessiné à la largeur réelle de la carte : le texte garde sa taille.
+  const zone = h('div', { class: 'nx-flowz' });
+  const dessiner = W => {
+    const H = 208, G = 8, nw = W < 480 ? 84 : 112, x1 = nw, x2 = W - nw, minH = 30, tot = agents.length;
+    const L = src.map(f => etats.map(e => f.liste.filter(e.de).length));
+    const dst = etats.map((e, k) => ({ ...e, v: L.reduce((a, l) => a + l[k], 0) })).filter(d => d.v);
+    const Ld = L.map(l => etats.map((e, k) => l[k]).filter((_, k) => dst.some(d => d.nom === etats[k].nom)));
+    const espaceG = H - G * (src.length - 1), espaceD = H - G * (dst.length - 1);
+    const hg = src.map(f => Math.max(minH, f.liste.length / tot * espaceG));
+    const sg = espaceG / hg.reduce((a, b) => a + b, 0);
+    let y = 0; const ln = src.map((f, i) => { const o = { n: f.nom, v: f.liste.length, y, h: hg[i] * sg, off: 0 }; y += o.h + G; return o; });
+    const hd = dst.map(d => Math.max(minH, d.v / tot * espaceD));
+    const sd = espaceD / hd.reduce((a, b) => a + b, 0);
+    y = 0; const rn = dst.map((d, k) => { const o = { ...d, y, h: hd[k] * sd, off: 0 }; y += o.h + G; return o; });
+    const svg = el('svg', { class: 'nx-flow', viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img', 'aria-label': 'Postes par système et par état de mise à jour' });
+    Ld.forEach((row, i) => row.forEach((v, k) => {
+      if (!v) return;
+      const a = ln[i], b = rn[k], ha = v / a.v * a.h, hb = v / b.v * b.h;
+      const y0 = a.y + a.off, y1 = b.y + b.off; a.off += ha; b.off += hb;
+      const mx = (x1 + x2) / 2;
+      svg.append(el('path', { d: `M${x1},${y0}C${mx},${y0} ${mx},${y1} ${x2},${y1}L${x2},${y1 + hb}C${mx},${y1 + hb} ${mx},${y0 + ha} ${x1},${y0 + ha}Z`, class: 'nx-lien ' + b.cls }, el('title', {}, `${a.n} → ${b.nom} : ${v}`)));
+    }));
+    for (const a of ln) svg.append(el('rect', { x: 0, y: a.y, width: nw, height: a.h, rx: 10, class: 'nx-noeud' }),
+      el('text', { x: 12, y: a.y + Math.min(20, a.h / 2 + 4), class: 'nx-n1' }, a.n.replace(' et serveurs', '')),
+      a.h > 44 ? el('text', { x: 12, y: a.y + 37, class: 'nx-n2' }, nombre(a.v)) : el('text', { x: nw - 10, y: a.y + a.h / 2 + 4, class: 'nx-n2 petit', 'text-anchor': 'end' }, nombre(a.v)));
+    for (const b of rn) svg.append(el('rect', { x: x2, y: b.y, width: nw, height: b.h, rx: 10, class: 'nx-noeud ' + b.cls }),
+      b.h > 44 ? el('text', { x: x2 + 12, y: b.y + 20, class: 'nx-n1 ' + b.cls }, b.nom) : el('text', { x: x2 + 10, y: b.y + b.h / 2 + 4, class: 'nx-n1 ' + b.cls }, b.nom.replace('À mettre à jour', 'En attente')),
+      b.h > 44 ? el('text', { x: x2 + 12, y: b.y + 37, class: 'nx-n2 ' + b.cls }, nombre(b.v)) : el('text', { x: W - 10, y: b.y + b.h / 2 + 4, class: 'nx-n2 petit ' + b.cls, 'text-anchor': 'end' }, nombre(b.v)));
+  zone.replaceChildren(svg);
+  };
+  let derniere = 0;
+  new ResizeObserver(([e]) => { const W = Math.round(e.contentRect.width); if (W > 200 && W !== derniere) { derniere = W; dessiner(W); } }).observe(zone);
+  carte.append(zone);
+  return carte;
+}
+
+// Conformité par parc : pour chaque contrôle, la part des postes qui le passent.
+const CONTROLES = [
+  { nom: 'En ligne', court: 'Ligne', ok: m => m.online },
+  { nom: 'Antivirus actif', court: 'AV', ok: m => /actif|à jour|ok/i.test(m.av || '') && !/obsol|inactif/i.test(m.av || ''), connu: m => m.av && m.av !== 'inconnu' },
+  { nom: 'Pare-feu actif', court: 'FW', ok: m => /actif|ok/i.test(m.fw || '') && !/inactif/i.test(m.fw || ''), connu: m => m.fw && m.fw !== 'inconnu' },
+  { nom: 'Disque chiffré', court: 'Chiff.', ok: m => /actif|chiffr/i.test(m.enc || '') && !/non/i.test(m.enc || ''), connu: m => m.enc && m.enc !== 'inconnu' },
+  { nom: 'Sans mise à jour en attente', court: 'MàJ', ok: m => !m.updates_n },
+  { nom: 'Disque sous 90 %', court: 'Disque', ok: m => m.disk < 90 },
+  { nom: 'Risque sous 45', court: 'Risque', ok: m => m.risk < 45 },
+];
+function carteConformite(agents) {
+  const parcs = E.parcs.filter(p => agents.some(m => memeParc(m, p)));
+  let ok = 0, n = 0;
+  const grille = h('div', { class: 'nx-heat' }, h('span'), CONTROLES.map(c => h('em', { title: c.nom, text: c.court })));
+  grille.style.setProperty('--cols', CONTROLES.length);
+  for (const p of parcs) {
+    const siens = agents.filter(m => memeParc(m, p));
+    grille.append(h('span', { class: 'tronque', title: p.nom, text: p.nom }));
+    for (const c of CONTROLES) {
+      const evalues = c.connu ? siens.filter(c.connu) : siens;
+      const bons = evalues.filter(c.ok).length;
+      ok += bons; n += evalues.length;
+      const v = evalues.length ? Math.round(bons / evalues.length * 100) : null;
+      const niveau = v === null ? 'na' : v < 85 ? 'bas' : v < 89 ? 'n1' : v < 93 ? 'n2' : v < 96 ? 'n3' : v < 99 ? 'n4' : 'n5';
+      grille.append(h('i', { class: niveau, title: `${p.nom} · ${c.nom} : ${v === null ? 'non mesuré' : v + ' %'}${evalues.length ? ` (${bons}/${evalues.length})` : ''}` }));
+    }
+  }
+  const total = n ? pct(ok, n) : null;
+  return h('div', { class: 'nx-card nx-heatc' },
+    enTete('Conformité par parc', h('span', { class: 'mono nx-note ' + (total !== null && total < 85 ? 'bad' : ''), text: `${CONTROLES.length} contrôles` })),
+    h('div', { class: 'nx-fig' }, total === null ? '—' : `${total} %`, h('small', { text: `${parcs.length} parc${parcs.length > 1 ? 's' : ''}` })),
+    parcs.length ? grille : h('p', { class: 'vide', text: 'Aucun poste inscrit.' }),
+    h('div', { class: 'nx-scale' }, 'Sous 85 %', h('i', { class: 'bas' }), h('span', { class: 'esp' }), '85', ['n1', 'n2', 'n3', 'n4', 'n5'].map(c => h('i', { class: c })), '100'));
+}
+
+// Ce qui demande la main : hors ligne, disque plein, charge, alerte ouverte.
+function raisonAttention(m) {
+  const a = alertesOuvertes().filter(x => x.machine?.id === m.id);
+  if (m.source === 'agent' && !m.online) return { cls: 'bad', txt: 'Hors ligne', poids: 3 };
+  if (m.disk >= 90) return { cls: 'bad', txt: 'Disque presque plein', poids: 3 };
+  if (a.some(x => x.sev === 'crit')) return { cls: 'bad', txt: a.find(x => x.sev === 'crit').txt.replace(/\.$/, ''), poids: 3 };
+  if (m.cpu >= 85) return { cls: 'warn', txt: 'Processeur saturé', poids: 2 };
+  if (m.updates_n > 0) return { cls: 'warn', txt: `${m.updates_n} mise${m.updates_n > 1 ? 's' : ''} à jour en attente`, poids: 1 };
+  if (a.length) return { cls: 'warn', txt: a[0].txt.replace(/\.$/, ''), poids: 1 };
+  if (m.risk >= 45) return { cls: 'warn', txt: `Risque ${m.risk}`, poids: 1 };
+  return null;
+}
+function jaugeCellule(v, actif) {
+  const u = h('u'); u.style.width = Math.max(0, Math.min(100, v)) + '%';
+  return h('span', { class: 'nx-gauge' + (v > 85 ? ' hot' : '') }, h('i', {}, u), actif ? `${v} %` : '—');
+}
+function carteAttention(agents) {
+  const liste = agents.map(m => ({ m, r: raisonAttention(m) })).filter(x => x.r).sort((a, b) => b.r.poids - a.r.poids || b.m.risk - a.m.risk);
+  const corps = h('tbody', {}, liste.slice(0, 5).map(({ m, r }) => {
+    const action = !peutAgir ? null : !m.online && (m.wol || m.redfish) ? ['Réveiller', () => reveiller(m)] : ['Ouvrir', () => aller('detail', { ref: m.id })];
+    const tr = h('tr', {},
+      h('td', { class: 'c-dev' }, h('div', { class: 'nx-dev' }, h('span', { class: 'bx' }, icone(osIcone(m.oskind), 15)), h('div', {}, h('b', { class: 'mono', text: m.host }), h('small', { text: m.os || m.ip })))),
+      h('td', { class: 'c-site dim', text: m.site }),
+      h('td', { class: 'c-cpu' }, jaugeCellule(m.cpu, m.online)),
+      h('td', { class: 'c-disk' }, jaugeCellule(m.disk, true)),
+      h('td', { class: 'c-seen dim mono', text: m.online ? 'maintenant' : ageDe(m.seen).replace('il y a ', '') }),
+      h('td', { class: 'c-st' }, h('span', { class: 'nx-tag ' + r.cls, text: r.txt })),
+      h('td', { class: 'c-act' }, action ? h('button', { class: 'nx-act', type: 'button', text: action[0], onclick: e => { e.stopPropagation(); action[1](); } }) : null));
+    tr.addEventListener('click', () => aller('detail', { ref: m.id }));
+    return tr;
+  }));
+  return h('div', { class: 'nx-card' },
+    enTete('À surveiller', lienCarte(liste.length ? `Les ${liste.length} postes` : 'Tous les postes', () => aller('machines'))),
+    liste.length ? h('table', { class: 'nx-tbl' },
+      h('thead', {}, h('tr', {}, ['Poste', 'Parc', 'CPU', 'Disque', 'Vu', 'État', ''].map((t2, i) => h('th', { class: ['', 'c-site', '', '', 'c-seen', '', ''][i], text: t2 })))), corps)
+      : h('p', { class: 'vide', text: 'Rien à signaler : tous les postes vont bien.' }));
+}
+
+const feedBox = h('div', { class: 'nx-list' });
 function carteFeed() {
   peindreFeed();
   return feedBox;
 }
 function peindreFeed() {
-  feedBox.replaceChildren(...(E.feed.length ? E.feed.map(ligneFeed) : [h('p', { class: 'vide', text: 'Rien pour l\'instant.' })]));
+  feedBox.replaceChildren(...(E.feed.length ? E.feed.slice(0, 5).map(ligneFeed) : [h('p', { class: 'vide', text: 'Rien pour l\'instant.' })]));
 }
 function ligneFeed(f) {
   // Texte simple, jamais d'innerHTML : le DOM se construit avec h().
-  return h('div', { class: 'notice' }, h('span', { class: 'itile key' }, icone('jauge', 15)), h('div', {}, h('p', { text: f.html }), h('span', { class: 'when', text: `${f.ip || ''} · ${ageDe(f.cree)}` })));
+  const genre = /alerte ouverte|hors ligne|échec|refus/i.test(f.html) ? ['bad', 'alerte'] : /résolue|rétabli|terminé|inscrit/i.test(f.html) ? ['ok', 'verifie'] : /tâche|commande|script/i.test(f.html) ? ['warn', 'terminal'] : ['', 'jauge'];
+  const [titre, ...reste] = f.html.split(' : ');
+  return h('div', { class: 'nx-it' }, h('div', { class: 'nx-ic' }, icone(genre[1], 15), h('span', { class: 'st ' + genre[0] })),
+    h('div', { class: 'tx' }, h('b', { title: f.html, text: titre }), h('small', { text: reste.join(' : ') || f.ip || '' })),
+    h('em', { class: 'mono', text: ageDe(f.cree).replace('il y a ', '') }));
 }
 
 // Les postes d'une liste en tableau : la même ligne partout (Postes, un parc).
@@ -413,27 +760,6 @@ async function pageAlertes() {
           : h('tr', {}, h('td', { colspan: 4, class: 'vide', text: 'Rien de résolu ces sept derniers jours.' })))))));
 }
 
-async function pageCorrectifs() {
-  return h('div', { class: 'page' },
-    h('div', { class: 'headrow' }, h('div', {}, h('h1', { class: 'title', text: 'Correctifs' }), h('p', { class: 'lede', text: 'Mises à jour système et applicatives en attente, agrégées sur le parc.' }))),
-    h('div', { class: 'card' }, h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', { text: 'Mise à jour' }), h('th', { class: 'cache-m', text: 'Type' }), h('th', { text: 'Postes' }), h('th', { text: 'Criticité' }), peutAgir ? h('th', { class: 'fin' }) : null)),
-      h('tbody', {}, E.patches.length ? E.patches.map(p => h('tr', {},
-        h('td', {}, h('b', { class: 'fw5', text: p.n }), p.ver ? h('small', { class: 'mono', text: '→ ' + p.ver }) : null),
-        h('td', { class: 'cache-m dim', text: p.t }),
-        h('td', { class: 'mono', text: `${p.c} poste${p.c > 1 ? 's' : ''}` }),
-        h('td', {}, h('span', { class: 'tag ' + (p.crit === 'Critique' ? 'held' : p.crit === 'Important' ? 'warn' : '') }, h('i', { class: 'd' }), p.crit)),
-        peutAgir ? h('td', { class: 'fin' }, h('button', { class: 'btn sm', type: 'button', onclick: () => appliquerCorrectif(p.n) }, 'Appliquer')) : null))
-        : h('tr', {}, h('td', { colspan: 5, class: 'vide', text: 'Aucun correctif en attente — les agents n\'ont encore rien remonté.' })))))));
-}
-async function appliquerCorrectif(pkg) {
-  const cibles = E.machines.filter(m => m.source === 'agent' && m.updates_n > 0);
-  if (!cibles.length) return toast('Aucun poste avec agent à mettre à jour.');
-  if (!await confirmer(`Appliquer « ${pkg} » ?`, 'La mise à jour part sur les postes concernés.', { oui: 'Appliquer' })) return;
-  let n = 0;
-  for (const m of cibles) { try { await api.post(`/api/machines/${m.id}/jobs`, { kind: 'update', payload: pkg }); n++; } catch { /* on continue */ } }
-  toast(n ? `Mise à jour envoyée sur ${n} poste(s).` : 'Envoi impossible.');
-}
-
 const AU_KIND = { update: 'Mises à jour', cmd: 'Commande', install: 'Installation', uninstall: 'Désinstallation', inventory: 'Inventaire' };
 async function pageAutos() {
   const liste = h('div', {});
@@ -547,22 +873,25 @@ async function pageDetail(ref) {
   const canal = m.canal || {}, priseOk = isAgent && admin && E.priseEnMain && canal.connecte;
   const avecEcran = priseOk && canal.ecran?.etat === 'pret', avecShell = priseOk && !!canal.terminal;
   E.ongletsFiche = new Set([...(avecEcran ? ['ecran'] : []), ...(avecShell ? ['shell'] : [])]);
-  const onglets = ['info', ...(m.inventory ? ['comp'] : []), ...(isAgent ? ['soft', 'term'] : []), ...E.ongletsFiche];
+  const onglets = ['info', ...(m.inventory ? ['comp'] : []), ...(isAgent ? ['soft', 'term'] : []), ...(isAgent && peutAgir ? ['gestion'] : []), ...E.ongletsFiche];
   const paneInfo = h('div', { class: 'dtpane' },
     h('div', { class: 'grille' },
       h('div', { class: 'card' }, h('header', {}, h('h2', { text: 'Informations système' })), h('div', { class: 'cardbody' }, kv('Nom d\'hôte', m.host), kv('Adresse IP', m.ip || '—'), kv('Système', m.os || '—'), ligneParc(m), kv('Dernier contact', m.seen ? ageDe(m.seen) : '—'))),
       h('div', { class: 'card' }, h('header', {}, h('h2', { text: 'Posture de sécurité' })), h('div', { class: 'cardbody' }, kv('Antivirus', m.av || '—'), kv('Pare-feu', m.fw || '—'), kv('Chiffrement disque', m.enc || '—'), kv('Correctifs en attente', m.patch + ' en attente'), kv('Score de risque', m.risk + ' / 100'))),
-      m.redfish && peutAgir ? carteAlimentation(m) : null));
+      m.redfish && peutAgir ? carteAlimentation(m) : null,
+      isAgent ? h('div', { class: 'nx-moniteurs' }) : null));
+  if (isAgent) rmm().then(r => paneInfo.querySelector('.nx-moniteurs')?.replaceWith(r.carteMoniteurs(m))).catch(() => {});
   const paneComp = h('div', { class: 'dtpane hide' }, carteComposants(m));
   const paneSoft = h('div', { class: 'dtpane hide' });
   const paneTerm = h('div', { class: 'dtpane hide' });
-  const paneEcran = h('div', { class: 'dtpane hide' }), paneShell = h('div', { class: 'dtpane hide' });
-  const panes = { info: paneInfo, comp: paneComp, soft: paneSoft, term: paneTerm, ecran: paneEcran, shell: paneShell };
-  const tabs = h('div', { class: 'dtabs' }, onglets.map(t => h('button', { class: 'dtab' + (t === 'info' ? ' on' : ''), type: 'button', 'data-onglet': t, text: { info: 'Vue d\'ensemble', comp: 'Composants', soft: 'Logiciels', term: 'Commandes', ecran: 'Écran', shell: 'Terminal' }[t], onclick: e => {
+  const paneEcran = h('div', { class: 'dtpane hide' }), paneShell = h('div', { class: 'dtpane hide' }), paneGestion = h('div', { class: 'dtpane hide' });
+  const panes = { info: paneInfo, comp: paneComp, soft: paneSoft, term: paneTerm, gestion: paneGestion, ecran: paneEcran, shell: paneShell };
+  const tabs = h('div', { class: 'dtabs' }, onglets.map(t => h('button', { class: 'dtab' + (t === 'info' ? ' on' : ''), type: 'button', 'data-onglet': t, text: { info: 'Vue d\'ensemble', comp: 'Composants', soft: 'Logiciels', term: 'Commandes', gestion: 'Gestion', ecran: 'Écran', shell: 'Terminal' }[t], onclick: e => {
     onglets.forEach(x => { panes[x].style.display = x === t ? 'block' : 'none'; });
     [...tabs.children].forEach(b => b.classList.toggle('on', b === e.currentTarget));
     if (t === 'soft') chargerLogiciels(m, paneSoft);
     if (t === 'term') chargerTaches(m, paneTerm);
+    if (t === 'gestion') rmm().then(r => { if (!paneGestion.firstChild) paneGestion.append(r.paneGestion(m)); paneGestion.firstChild.ouvrir(); }).catch(err => toast(err.message, true));
     // Ouverts au premier passage, gardés tant qu'on reste sur la fiche.
     if (t === 'ecran' && !paneEcran.firstChild) ouvrirEcranAgent(m, paneEcran);
     if (t === 'shell' && !paneShell.firstChild) ouvrirTerminal(m, paneShell);
@@ -578,7 +907,7 @@ async function pageDetail(ref) {
       h('div', { class: 'mcard' }, h('div', { class: 'lbl' }, icone('puce', 15), 'Processeur'), h('div', { class: 'val' }, h('span', { text: m.online ? String(m.cpu) : '—' }), h('em', { text: '%' })), cpuS),
       h('div', { class: 'mcard' }, h('div', { class: 'lbl' }, icone('memoire', 15), 'Mémoire'), h('div', { class: 'val' }, h('span', { text: m.online ? String(m.ram) : '—' }), h('em', { text: '%' })), ramS),
       h('div', { class: 'mcard' }, h('div', { class: 'lbl' }, icone('disque', 15), 'Disque'), h('div', { class: 'val' }, h('span', { text: String(m.disk) }), h('em', { text: '%' })), diskS)),
-    tabs, paneInfo, paneComp, paneSoft, paneTerm, paneEcran, paneShell);
+    tabs, paneInfo, paneComp, paneSoft, paneTerm, paneGestion, paneEcran, paneShell);
   requestAnimationFrame(() => { dessinerSpark(cpuS, m.hist, 'var(--accent)'); dessinerSpark(ramS, m.hist.map(v => Math.min(95, v + 20)), 'var(--warn)'); dessinerSpark(diskS, m.hist.map(() => m.disk), 'var(--muted)'); });
   return page;
 }
@@ -624,14 +953,87 @@ function actionsDetail(m) {
 function carteComposants(m) {
   const inv = m.inventory;
   if (!inv) return h('p', { class: 'hint', text: 'Inventaire pas encore remonté.' });
-  const kv = (k, v) => v ? h('div', { class: 'kv' }, h('span', { text: k }), h('b', { text: String(v) })) : null;
-  const go = gb => gb >= 1024 ? (gb / 1024).toFixed(1) + ' To' : gb + ' Go';
-  return h('div', { class: 'grille' },
-    h('div', { class: 'card' }, h('header', {}, h('h2', { text: 'Matériel' })), h('div', { class: 'cardbody' },
-      kv('Modèle', [inv.vendor, inv.model].filter(Boolean).join(' ')), kv('Numéro de série', inv.serial), kv('Processeur', inv.cpu_model),
-      kv('Cœurs / threads', `${inv.cpu_cores || '?'} / ${inv.cpu_threads || '?'}`), kv('Mémoire', inv.ram_total_gb ? inv.ram_total_gb + ' Go' : ''), kv('Architecture', inv.arch), kv('Noyau', inv.kernel))),
-    h('div', { class: 'card' }, h('header', {}, h('h2', { text: 'Stockage' })), h('div', { class: 'cardbody' }, (inv.disks || []).map(d => h('div', { class: 'kv' }, h('span', { text: `${d.device} · ${d.mount}` }), h('b', { text: `${go(d.total_gb)} · ${d.used_pct}%` }))))),
-    h('div', { class: 'card' }, h('header', {}, h('h2', { text: 'Réseau' })), h('div', { class: 'cardbody' }, (inv.nics || []).map(n => h('div', { class: 'kv' }, h('span', { text: n.name }), h('b', { text: `${n.ip} · ${n.mac || ''}` }))))));
+  const kv = (k, v) => (v || v === 0) && v !== '' ? h('div', { class: 'kv' }, h('span', { text: k }), h('b', { text: String(v) })) : null;
+  const go = gb => !gb ? '' : gb >= 1024 ? (gb / 1024).toLocaleString('fr', { maximumFractionDigits: 1 }) + ' To' : gb + ' Go';
+  const ouiNon = v => v === true ? 'activé' : v === false ? 'désactivé' : '';
+  const date = t => t ? new Date(t * 1000).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' }) : '';
+  const carte = (titre, note, ...corps) => h('div', { class: 'card' }, h('header', {}, h('h2', { text: titre }), note ? h('span', { class: 'note', text: note }) : null), h('div', { class: 'cardbody' }, ...corps));
+  const tableau = (entetes, lignes) => h('div', { class: 'tw' }, h('table', { class: 'nx-comp' },
+    h('thead', {}, h('tr', {}, entetes.map(([t, c]) => h('th', { class: c || '', text: t })))),
+    h('tbody', {}, lignes)));
+  const sante = d => {
+    const t = String(d.health || '');
+    if (!t) return h('span', { class: 'dim', text: '—' });
+    const mal = /fail|unhealthy|warning|critical/i.test(t);
+    return h('span', { class: 'tag ' + (mal ? 'held' : 'ok') }, h('i', { class: 'd' }), mal ? 'En défaut' : 'Sain');
+  };
+  const sys = inv.system || {}, tpm = inv.tpm || {}, bios = inv.bios || {}, board = inv.board || {};
+  const cartes = [];
+
+  cartes.push(carte('Système', '',
+    kv('Modèle', [inv.vendor, inv.model].filter(Boolean).join(' ')), kv('Numéro de série', inv.serial),
+    kv('Carte mère', [board.vendor, board.model].filter(Boolean).join(' ')), kv('Série carte mère', board.serial),
+    kv('BIOS / UEFI', [bios.version, bios.date && `(${bios.date})`].filter(Boolean).join(' ')),
+    kv('TPM', tpm.present === true ? `présent${tpm.version ? ' · ' + tpm.version : ''}` : tpm.present === false ? 'absent' : ''),
+    kv('Démarrage sécurisé', ouiNon(inv.secure_boot)),
+    kv('Édition', sys.edition), kv('Build', sys.build), kv('Noyau', inv.kernel), kv('Architecture', inv.arch),
+    kv('Installé le', sys.install), kv('Démarré le', date(sys.boot)),
+    kv('Utilisateur', sys.user), kv(sys.joined ? 'Domaine' : 'Groupe de travail', sys.domain)));
+
+  const barrettes = inv.memory || [];
+  const occ = inv.memory_slots ? `${barrettes.length} / ${inv.memory_slots} emplacements` : barrettes.length ? `${barrettes.length} barrette${barrettes.length > 1 ? 's' : ''}` : '';
+  cartes.push(carte('Processeur et mémoire', occ,
+    kv('Processeur', inv.cpu_model), kv('Cœurs / threads', inv.cpu_cores ? `${inv.cpu_cores} / ${inv.cpu_threads || '?'}` : ''),
+    kv('Mémoire', inv.ram_total_gb ? inv.ram_total_gb + ' Go' : ''),
+    barrettes.length ? tableau([['Emplacement'], ['Taille'], ['Type', 'cache-s'], ['Vitesse', 'cache-s'], ['Fabricant', 'cache-m'], ['Référence', 'cache-l']],
+      barrettes.map(b => h('tr', {}, h('td', { text: b.slot || '—' }), h('td', { class: 'mono', text: go(b.size_gb) || '—' }), h('td', { class: 'cache-s', text: b.type || '—' }),
+        h('td', { class: 'cache-s mono', text: b.speed ? b.speed + ' MT/s' : '—' }), h('td', { class: 'cache-m dim', text: b.vendor || '—' }), h('td', { class: 'cache-l dim mono', text: b.part || '—', title: b.serial ? 'Série ' + b.serial : '' })))) : null));
+
+  const disques = inv.physical_disks || [];
+  if (disques.length) cartes.push(carte('Disques physiques', `${disques.length}`,
+    tableau([['Modèle'], ['Type', 'cache-s'], ['Taille'], ['Santé'], ['Usure', 'cache-m'], ['Temp.', 'cache-l'], ['Heures', 'cache-l']],
+      disques.map(d => h('tr', {}, h('td', {}, h('b', { text: d.model || 'Disque' }), d.serial ? h('div', { class: 'dim mono petit', text: d.serial }) : null),
+        h('td', { class: 'cache-s', text: d.media || '—' }), h('td', { class: 'mono', text: go(d.size_gb) || '—' }), h('td', {}, sante(d)),
+        h('td', { class: 'cache-m mono' + (d.wear_pct >= 90 ? ' rouge' : ''), text: typeof d.wear_pct === 'number' ? d.wear_pct + ' %' : '—' }),
+        h('td', { class: 'cache-l mono', text: typeof d.temp_c === 'number' ? d.temp_c + ' °C' : '—' }),
+        h('td', { class: 'cache-l mono', text: typeof d.hours === 'number' ? nombre(d.hours) : '—' }))))));
+
+  if ((inv.disks || []).length) cartes.push(carte('Volumes', '', ...(inv.disks || []).map(d => h('div', { class: 'kv' }, h('span', { text: `${d.mount}${d.fs ? ' · ' + d.fs : ''}` }), h('b', { text: `${go(d.total_gb)} · ${d.used_pct} %` })))));
+
+  const gpus = inv.gpus || [], ecrans = inv.monitors || [];
+  if (gpus.length || ecrans.length) cartes.push(carte('Affichage', '',
+    ...gpus.map(g => kv('Carte graphique', [g.name, g.vram_gb ? `${g.vram_gb} Go` : ''].filter(Boolean).join(' · '))),
+    ...ecrans.map(e => kv('Écran', [e.name || e.vendor || 'écran', e.resolution, e.serial && `n° ${e.serial}`, e.year].filter(Boolean).join(' · ')))));
+
+  const bat = inv.battery;
+  if (bat) cartes.push(carte('Batterie', '',
+    kv('Capacité restante', typeof bat.health_pct === 'number' ? `${bat.health_pct} % de l'origine` : ''), kv('Cycles', bat.cycles),
+    kv('État', bat.condition), kv('Modèle', bat.model)));
+
+  // Réseau : les adresses (nics) et les détails du lien (net) réunis par nom.
+  const details = new Map((inv.net || []).map(n => [n.name, n]));
+  const reseau = (inv.nics || []).map(n => ({ ...details.get(n.name), ...n }));
+  for (const [nom, n] of details) if (!reseau.some(x => x.name === nom)) reseau.push(n);
+  if (reseau.length) cartes.push(carte('Réseau', '', ...reseau.map(n => h('div', { class: 'nx-nic' },
+    h('div', { class: 'kv' }, h('span', { text: n.name + (n.wireless ? ' · Wi-Fi' : '') }), h('b', { text: [n.ip, n.speed_mbps ? (n.speed_mbps >= 1000 ? n.speed_mbps / 1000 + ' Gb/s' : n.speed_mbps + ' Mb/s') : ''].filter(Boolean).join(' · ') || '—' })),
+    h('div', { class: 'nx-nicd dim' }, [n.mac && `MAC ${n.mac}`, n.gateway && `passerelle ${n.gateway}`, n.dns?.length && `DNS ${n.dns.join(', ')}`,
+      n.dhcp === true ? 'DHCP' : n.dhcp === false ? 'adresse fixe' : '', n.ssid && `réseau ${n.ssid}`,
+      typeof n.signal_pct === 'number' ? `signal ${n.signal_pct} %` : typeof n.signal_dbm === 'number' ? `signal ${n.signal_dbm} dBm` : ''].filter(Boolean).join(' · '))))));
+
+  const histo = h('div', { class: 'cardbody' }, h('p', { class: 'hint', text: 'Chargement…' }));
+  const carteHisto = h('div', { class: 'card nx-histo' }, h('header', {}, h('h2', { text: 'Changements de matériel' }), h('span', { class: 'note', text: m.inv_at ? 'inventaire ' + ageDe(m.inv_at) : '' })), histo);
+  api.get(`/api/machines/${m.id}/materiel`).then(({ historique }) => {
+    if (!historique.length) { histo.replaceChildren(h('p', { class: 'hint', text: 'Aucun changement constaté depuis le premier inventaire détaillé.' })); return; }
+    let tout = false;
+    const peindre = () => histo.replaceChildren(...(tout ? historique : historique.slice(0, 5)).map(c => h('div', { class: 'kv' },
+      h('span', {}, h('i', { class: 'nx-chg ' + c.type, text: c.type === 'ajout' ? '+' : c.type === 'retrait' ? '−' : '~' }), c.texte),
+      h('b', { class: 'dim', text: ageDe(c.at) }))),
+      historique.length > 5 ? h('button', { class: 'btn sm flat mt8', type: 'button', text: tout ? 'Afficher moins' : `Afficher les ${historique.length}`, onclick: () => { tout = !tout; peindre(); } }) : null);
+    peindre();
+  }).catch(e => histo.replaceChildren(h('p', { class: 'hint', text: e.message })));
+  // Deux colonnes qui s'empilent chacune : des cartes de hauteurs inégales
+  // ne laissent pas de trou ; l'historique passe dessous, sur toute la largeur.
+  return h('div', {}, h('div', { class: 'nx-compg' }, cartes), carteHisto);
 }
 
 async function chargerLogiciels(m, pane) {

@@ -1,5 +1,21 @@
 [
   {
+    "version": "2.13.0",
+    "date": "2026-12-16",
+    "points": [
+      "Nouveau tableau de bord : postes en ligne en grand, une carte par système (Windows, macOS, Linux et serveurs), courbe des alertes ouvertes et résolues (7, 21 ou 90 jours), tâches par jour, activité, flux système → mise à jour, conformité par parc et postes à surveiller, avec Réveiller en un clic.",
+      "Barre latérale en groupes avec compteurs, postes en ligne et ajout d’un poste ; barre du haut avec fil d’Ariane, cloche des alertes et recherche (Ctrl K) d’un poste par nom, adresse, système ou site.",
+      "Gamme SOMA : palette graphite à un seul accent, en clair comme en sombre ; les autres gammes gardent leurs couleurs. Sur téléphone, le tableau des postes devient des cartes.",
+      "Matériel détaillé sur la fiche d’un poste (onglet Composants) : fabricant, modèle et numéro de série, carte mère et BIOS, processeur, barrettes de mémoire par emplacement, disques physiques avec leur santé, cartes graphiques, écrans, batterie ; un changement de matériel ouvre une alerte.",
+      "Correctifs : politiques de mises à jour par cible (parc, système, poste), avec anneaux de déploiement, approbation (automatique, sécurité seulement, manuelle), fenêtres de maintenance (jours, heure, durée), catégories (sécurité, système, applications tierces winget, brew ou paquets) et redémarrage si besoin. Chaque mise à jour remontée s’approuve, se refuse ou part tout de suite.",
+      "Scripts : bibliothèque PowerShell, cmd, bash, sh et Python, avec paramètres (passés en variables NEXARC_<NOM>), lancement sur un poste, un parc ou tout le parc, et résultats poste par poste.",
+      "Supervision : moniteurs de services, de processus, de journaux d’événements (Windows et journald), de volumes et de seuils (processeur, mémoire, disque pendant N minutes). Un défaut ouvre une alerte qui se résout d’elle-même ; l’état par poste est sur sa fiche.",
+      "Gestion à distance depuis la fiche (onglet Gestion) : processus (lister, arrêter), services (démarrer, arrêter, redémarrer) et fichiers (parcourir, télécharger, déposer jusqu’à 25 Mo, créer un dossier, supprimer).",
+      "Rapports d’inventaire, de conformité et de correctifs en PDF ou en CSV.",
+      "Accès par client : un compte peut être limité à certains parcs ; il ne voit et ne pilote alors que leurs postes, alertes, tâches et rapports."
+    ]
+  },
+  {
     "version": "2.12.0",
     "date": "2026-12-14",
     "points": [

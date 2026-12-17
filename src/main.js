@@ -15,6 +15,10 @@ import { creerApi } from './api.js';
 import { BotTelegram } from './telegram.js';
 import { pont, pontFlux } from './vncbridge.js';
 import { Canaux } from './canal.js';
+import { Acces } from './acces.js';
+import { Correctifs } from './correctifs.js';
+import { Supervision } from './supervision.js';
+import { Scripts } from './scripts.js';
 import { OrigineConsoles } from './origine-consoles.js';
 import { verifierUpgrade, accepter, refuser } from './websocket.js';
 import {
@@ -33,13 +37,15 @@ const CONTACT_SECURITE = 'https://github.com/CodexX64/nexarc/security/advisories
 // un flux fermé se retire de lui-même. Un flux tient une connexion ouverte :
 // quelques onglets par session, deux cents en tout.
 const FLUX_PAR_SESSION = 4, FLUX_MAX = 200;
+// Un compte limité à certains parcs ne reçoit que ce qui touche ses postes
+// (filtre posé par demarrer, voir acces.js).
 class Flux {
-  constructor() { this.abonnes = new Map(); }
+  constructor() { this.abonnes = new Map(); this.filtre = null; }
   place(session) {
-    return this.abonnes.size < FLUX_MAX && [...this.abonnes.values()].filter(s => s === session).length < FLUX_PAR_SESSION;
+    return this.abonnes.size < FLUX_MAX && [...this.abonnes.values()].filter(s => s.id === session).length < FLUX_PAR_SESSION;
   }
-  brancher(res, session) {
-    this.abonnes.set(res, session);
+  brancher(res, id, session = null) {
+    this.abonnes.set(res, { id, session });
     res.write(': ok\n\n');
     const battement = setInterval(() => { try { res.write(': ping\n\n'); } catch { /* fermé */ } }, 25000);
     battement.unref?.();
@@ -47,7 +53,9 @@ class Flux {
   }
   pousser(obj) {
     const ligne = `data: ${JSON.stringify(obj)}\n\n`;
-    for (const res of this.abonnes.keys()) { try { res.write(ligne); } catch { this.abonnes.delete(res); } }
+    for (const [res, a] of this.abonnes) {
+      try { if (!this.filtre || this.filtre(a.session, obj)) res.write(ligne); } catch { this.abonnes.delete(res); }
+    }
   }
 }
 
@@ -77,17 +85,24 @@ export async function demarrer(envBrut = process.env, { log = CONSOLE } = {}) {
   const flux = new Flux();
   const alertes = new Alertes(db, {
     parc, flux, synapse,
-    seuils: { horsLigneMin: cfg.alerteHorsLigneMin, correctifsJours: cfg.alerteCorrectifsJours, disquePct: cfg.alerteDisquePct, risque: cfg.alerteRisque },
+    seuils: { horsLigneMin: cfg.alerteHorsLigneMin, correctifsJours: cfg.alerteCorrectifsJours, disquePct: cfg.alerteDisquePct, risque: cfg.alerteRisque, usureDisquePct: cfg.alerteUsureDisquePct, batteriePct: cfg.alerteBatteriePct, materielJours: cfg.alerteMaterielJours },
   });
   const agents = new Agents(db, { parc, maxMachines: cfg.maxMachines, synapse, alertes, flux: l => flux.pousser({ t: 'flux', ...l }) });
   const taches = new Taches(db, { parc, synapse, journal: socle.journal, flux, commandeLibre: cfg.commandeLibre });
+  const acces = new Acces(db);
+  flux.filtre = (s, obj) => acces.voitEvenement(s, obj);
+  const correctifs = new Correctifs(db, { taches, parc, journal: socle.journal });
+  const supervision = new Supervision(db, { taches, alertes });
+  agents.supervision = supervision;
+  const scripts = new Scripts(db, { taches, journal: socle.journal });
+  scripts.semer();
   // Le canal permanent des agents : une tâche créée part tout de suite, et
   // l'écran et le terminal passent par lui (aucun port ouvert sur les postes).
   const canaux = new Canaux({ log });
   taches.surCreation = machineId => canaux.signaler(machineId);
   canaux.surChangement = () => flux.pousser({ t: 'canal' });
   const consoles = cfg.consoleUrl ? new OrigineConsoles({ url: cfg.consoleUrl, parc, comptes: socle.comptes, proxys: socle.portail.proxys, journal: socle.journal, racine: RACINE }) : null;
-  const api = creerApi({ socle, cfg, db, parc, agents, alertes, taches, synapse, flux, racine: RACINE, consoles, log, canaux });
+  const api = creerApi({ socle, cfg, db, parc, agents, alertes, taches, synapse, flux, racine: RACINE, consoles, log, canaux, acces, correctifs, supervision, scripts });
   // Bot Telegram : sans jeton ni salon admis, il ne démarre pas.
   const salons = (cfg.telegramSalons || '').split(',').map(x => x.trim()).filter(Boolean);
   let bot = null;
@@ -98,13 +113,16 @@ export async function demarrer(envBrut = process.env, { log = CONSOLE } = {}) {
   }
   // Données d'un compte : exportées à sa demande, neutralisées à sa suppression.
   socle.portail.exporteur = compteId => parc.donneesDe(compteId);
-  socle.comptes.apresSuppression.push(compteId => parc.oublier(compteId));
+  socle.comptes.apresSuppression.push(compteId => { parc.oublier(compteId); acces.invalider(); });
 
   // Boucles de fond : collecte (marquage hors ligne), automatisations, purge.
   const bCollecte = setInterval(() => { try { for (const l of agents.collecter()) flux.pousser({ t: 'flux', ...l }); } catch (e) { log.error?.('collecte:', e.message); } }, cfg.intervalle * 1000);
-  const bAutos = setInterval(() => { try { taches.tour(); } catch (e) { log.error?.('automatisation:', e.message); } }, 60000);
+  const bAutos = setInterval(() => {
+    try { taches.tour(); } catch (e) { log.error?.('automatisation:', e.message); }
+    try { correctifs.tour(); } catch (e) { log.error?.('correctifs:', e.message); }
+  }, 60000);
   const bPurge = setInterval(() => {
-    try { agents.purger(); alertes.purger(); } catch (e) { log.error?.('purge:', e.message); }
+    try { agents.purger(); alertes.purger(); api.rmm.purgerTransferts(); } catch (e) { log.error?.('purge:', e.message); }
   }, 600000);
   for (const b of [bCollecte, bAutos, bPurge]) b.unref?.();
 
@@ -260,7 +278,7 @@ export async function demarrer(envBrut = process.env, { log = CONSOLE } = {}) {
     }
   }
   const arreter = () => new Promise(r => { api.frappes?.arreterTout(); canaux.arreter(); bot?.arreter(); socle.arreter(); clearInterval(bCollecte); clearInterval(bAutos); clearInterval(bPurge); consoles?.arreter(); serveur.close(() => { db.close(); r(); }); serveur.closeAllConnections?.(); });
-  return { serveur, socle, cfg, db, parc, agents, alertes, taches, api, consoles, canaux, arreter };
+  return { serveur, socle, cfg, db, parc, agents, alertes, taches, api, consoles, canaux, acces, correctifs, supervision, scripts, arreter };
 }
 
 // Le processus du conteneur supervise le service et le relance quand

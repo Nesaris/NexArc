@@ -17,6 +17,7 @@ import { observer, empreinte } from './tls.js';
 import * as redfish from './redfish.js';
 import * as enroll from './enroll.js';
 import { MAX_AUTOMATISATIONS, REF } from './base.js';
+import { routesRmm } from './api-rmm.js';
 
 const NOM_HOTE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$/;
 // Nom remonté par un agent : son nom d'hôte, ou le nom donné à l'inscription
@@ -43,6 +44,7 @@ const S = {
     cpu: { type: 'entier', min: 0, max: 100, defaut: 0 }, ram: { type: 'entier', min: 0, max: 100, defaut: 0 }, disk: { type: 'entier', min: 0, max: 100, defaut: 0 },
     av: { type: 'chaine', max: 60, defaut: '' }, fw: { type: 'chaine', max: 60, defaut: '' }, enc: { type: 'chaine', max: 60, defaut: '' },
     patch: { type: 'entier', min: 0, max: 999, defaut: 0 }, mesh_node: { type: 'chaine', max: 200, defaut: '' },
+    moniteurs: { type: 'liste', max: 100, de: { type: 'json', profondeur: 2 } },
     inventory: { type: 'json', profondeur: 6 }, software: { type: 'liste', max: 3000, de: { type: 'json', profondeur: 4 } }, updates: { type: 'liste', max: 800, de: { type: 'json', profondeur: 4 } },
   },
   tache: { kind: { type: 'chaine', requis: true, parmi: DEMANDES }, payload: { type: 'chaine', max: 4000, defaut: '' } },
@@ -73,6 +75,7 @@ const S = {
   parc: { nom: { type: 'chaine', requis: true, max: 40, motif: NOM_PARC } },
   deplacement: { parc: { type: 'chaine', requis: true, max: 16 } },
   // Paramètres de requête : un paramètre qu'une route ne déclare pas est refusé.
+  requeteTendances: { jours: { type: 'entier', min: 1, max: 90, defaut: 21 } },
   requetePin: { idx: { type: 'entier', min: 0, max: 7, defaut: 0 }, redfish: { type: 'chaine', parmi: ['1'] } },
   activation: { enabled: { type: 'chaine', requis: true, parmi: ['true', 'false'] } },
   telechargement: { code: { type: 'chaine', max: 40, defaut: '' } },
@@ -100,7 +103,7 @@ function causeCarte(e) {
 // exige (lecture, membre, admin). La déclaration ne remplace pas le contrôle,
 // fait dans le gestionnaire : l'essai « autorisation » balaie toutes les routes
 // et vérifie que l'un et l'autre concordent.
-export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synapse, flux, racine, consoles, log = console, canaux = null }) {
+export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synapse, flux, racine, consoles, log = console, canaux = null, acces, correctifs, supervision, scripts }) {
   const r = new Routeur();
   const { portail, journal, limiteur } = socle;
   const debitReveil = new Debit({ max: 30 }), debitPower = new Debit({ max: 20 }), debitIngest = new Debit({ max: cfg.ingestMinute });
@@ -147,7 +150,15 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
     log.warn?.(`[carte] ${quoi} ${m.host} (réf. ${ref}) : ${String(e?.message || e).slice(0, 300)}`);
     throw new CarteEnEchec(`${quoi} : ${causeCarte(e)} (réf. ${ref}).`);
   };
-  const machine = ref => parc.idDe(ref) ?? (() => { throw new ErreurHttp(404, 'Machine introuvable.'); })();
+  // Un poste hors des parcs d'un compte limité est « introuvable », comme un
+  // poste qui n'existe pas (isolation par client, voir acces.js).
+  const machine = (ref, ctx = null) => {
+    const id = parc.idDe(ref);
+    if (id == null || (ctx?.session && !acces.voitMachine(ctx.session, id))) throw new ErreurHttp(404, 'Machine introuvable.');
+    return id;
+  };
+  const limite = ctx => acces.limite(ctx?.session);
+  const exigerSite = (ctx, site) => { if (!acces.voitSite(ctx.session, site)) throw new ErreurHttp(404, 'Parc introuvable.'); };
   const meshActif = () => !!cfg.meshUrl;
   // L'état que l'interface redessine après chaque geste.
   // Le code de l'agent distribué (et son empreinte), lu une fois : il change
@@ -155,8 +166,8 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
   let agentDistribue = null;
   const codeDistribue = () => (agentDistribue ??= codeAgent(racine));
   // Chaque machine dit si son agent tient son canal, et ce qu'il sait faire.
-  const etatParc = () => {
-    const e = parc.etat();
+  const etatParc = (ctx = null) => {
+    const e = acces.filtrerEtat(parc.etat(), ctx?.session, refs => parc.correctifs(db.prepare('SELECT * FROM machines').all().filter(m => refs.has(m.ref))));
     const version = codeDistribue().version;
     if (canaux) for (const m of e.machines || []) if (m.source === 'agent') m.canal = { ...canaux.etatParRef(m.id), version_serveur: version };
     return { ...e, intervalle: cfg.intervalle, mesh_enabled: meshActif(), prise_en_main: !!cfg.priseEnMain };
@@ -167,9 +178,10 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
 
   r.get('/api/health', ctx => repondreJson(ctx.res, 200, { ok: true }), { public: true });
 
-  r.get('/api/state', ctx => { if (!estLecteur(ctx)) session(ctx); return etatParc(); }, { hub: true, role: 'lecture' });
-  r.get('/api/summary', ctx => { if (!estLecteur(ctx)) session(ctx); return parc.resume(); }, { hub: true, role: 'lecture' });
-  r.post('/api/collect', ctx => { session(ctx, { role: 'membre' }); for (const l of agents.collecter()) flux.pousser({ t: 'flux', ...l }); return etatParc(); }, { role: 'membre' });
+  r.get('/api/state', ctx => { if (!estLecteur(ctx)) session(ctx); return etatParc(ctx); }, { hub: true, role: 'lecture' });
+  r.get('/api/summary', ctx => { if (!estLecteur(ctx)) session(ctx); return parc.resume(acces.visibles(ctx.session)); }, { hub: true, role: 'lecture' });
+  r.get('/api/tendances', ctx => { if (!estLecteur(ctx)) session(ctx); return parc.tendances(ctx.q.jours, acces.visibles(ctx.session)); }, { hub: true, role: 'lecture', requete: S.requeteTendances });
+  r.post('/api/collect', ctx => { session(ctx, { role: 'membre' }); for (const l of agents.collecter()) flux.pousser({ t: 'flux', ...l }); return etatParc(ctx); }, { role: 'membre' });
 
   // Parcs : des groupes de postes, chacun par son nom. Créer un parc ou y
   // ranger un poste est à la portée d'un membre ; renommer ou supprimer un
@@ -177,14 +189,15 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
   // supprime pas.
   const parcDe = ref => parc.parcParRef(ref) || (() => { throw new ErreurHttp(404, 'Parc introuvable.'); })();
   const nomLibre = (nom, sauf = null) => { const p = parc.parcParNom(nom); if (p && p.id !== sauf) throw new ErreurHttp(409, 'Un parc porte déjà ce nom.'); };
-  r.get('/api/parcs', ctx => { session(ctx); return { parcs: parc.parcs() }; }, { role: 'lecture' });
+  r.get('/api/parcs', ctx => { session(ctx); return { parcs: parc.parcs().filter(p => acces.voitSite(ctx.session, p.nom)) }; }, { role: 'lecture' });
   r.post('/api/parcs', async ctx => {
     const s = session(ctx, { role: 'membre' });
+    if (limite(ctx)) refus('Un compte limité à certains parcs n\'en crée pas d\'autres.');
     const b = await corps(ctx, S.parc);
     nomLibre(b.nom);
     const p = parc.assurerParc(b.nom);
     journal.ecrire({ acteur: s.compte, action: 'parc.cree', objet: p.nom, ip: ctx.ip });
-    return { ...etatParc(), parc: p.ref };
+    return { ...etatParc(ctx), parc: p.ref };
   }, { role: 'membre' });
   r.patch('/api/parcs/:ref', async ctx => {
     const s = session(ctx, { role: 'admin' });
@@ -193,7 +206,7 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
     nomLibre(b.nom, p.id);
     const avant = parc.renommerParc(p.id, b.nom);
     journal.ecrire({ acteur: s.compte, action: 'parc.renomme', objet: b.nom, ip: ctx.ip, details: { avant } });
-    return etatParc();
+    return etatParc(ctx);
   }, { role: 'admin' });
   r.del('/api/parcs/:ref', ctx => {
     const s = session(ctx, { role: 'admin' });
@@ -201,16 +214,17 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
     if (parc.postesDuParc(p.nom)) throw new ErreurHttp(409, 'Ce parc contient encore des postes : range-les ailleurs d\'abord.');
     db.prepare('DELETE FROM parcs WHERE id = ?').run(p.id);
     journal.ecrire({ acteur: s.compte, action: 'parc.supprime', objet: p.nom, ip: ctx.ip });
-    return etatParc();
+    return etatParc(ctx);
   }, { role: 'admin' });
   r.put('/api/machines/:ref/parc', async ctx => {
     const s = session(ctx, { role: 'membre' });
-    const id = machine(ctx.params.ref);
+    const id = machine(ctx.params.ref, ctx);
     const b = await corps(ctx, S.deplacement);
     const p = parcDe(b.parc);
+    exigerSite(ctx, p.nom);
     db.prepare('UPDATE machines SET site = ? WHERE id = ?').run(p.nom, id);
     journal.ecrire({ acteur: s.compte, action: 'machine.rangee', objet: parc.machine(id).host, ip: ctx.ip, details: { parc: p.nom } });
-    return etatParc();
+    return etatParc(ctx);
   }, { role: 'membre' });
 
   // Flux d'activité en direct (SSE), à la place du sondage de la 1.x.
@@ -218,7 +232,7 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
     const s = session(ctx);
     if (!flux.place(s.id)) throw new ErreurHttp(429, 'Trop de flux d\'activité ouverts : ferme un onglet.');
     ctx.res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' });
-    flux.brancher(ctx.res, s.id);
+    flux.brancher(ctx.res, s.id, s);
     return undefined; // la réponse reste ouverte
   }, { role: 'lecture' });
 
@@ -226,24 +240,30 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
   // cause dure ; elle se résout d'elle-même quand la mesure redevient bonne.
   r.post('/api/alerts/:ref/ack', ctx => {
     const s = session(ctx, { role: 'membre' });
+    const a = db.prepare('SELECT machine_id FROM alertes WHERE ref = ?').get(ctx.params.ref);
+    if (a && a.machine_id != null && !acces.voitMachine(s, a.machine_id)) throw new ErreurHttp(404, 'Alerte introuvable.');
     if (!alertes.acquitter(ctx.params.ref, { identifiant: s.compteLigne.identifiant, compte: s.compte })) throw new ErreurHttp(404, 'Alerte introuvable.');
-    return etatParc();
+    return etatParc(ctx);
   }, { role: 'membre' });
 
   r.get('/api/machines/:ref/software', ctx => {
-    session(ctx); const m = parc.machine(machine(ctx.params.ref));
+    session(ctx); const m = parc.machine(machine(ctx.params.ref, ctx));
     let sw = []; try { sw = m.software ? JSON.parse(m.software) : []; } catch { sw = []; }
     return { software: sw };
   }, { role: 'lecture' });
+  r.get('/api/machines/:ref/materiel', ctx => {
+    session(ctx); const id = machine(ctx.params.ref, ctx);
+    return { historique: db.prepare('SELECT type, texte, at FROM materiel_hist WHERE machine_id = ? ORDER BY id DESC LIMIT 100').all(id) };
+  }, { role: 'lecture' });
   r.get('/api/machines/:ref/jobs', ctx => {
-    const s = session(ctx); const id = machine(ctx.params.ref);
+    const s = session(ctx); const id = machine(ctx.params.ref, ctx);
     const admin = s.compteLigne.role === 'admin';
     return { jobs: taches.liste(id, 25).map(t => parc.tachePublique(t, { admin })) };
   }, { role: 'lecture' });
   r.post('/api/machines/:ref/jobs', async ctx => {
     const hub = estHub(ctx);
     const s = hub ? null : session(ctx, { role: 'membre' });
-    const id = machine(ctx.params.ref);
+    const id = machine(ctx.params.ref, ctx);
     const m = parc.machine(id);
     if (m.source !== 'agent') throw new ErreurHttp(409, 'Cette machine n\'a pas d\'agent (accès matériel seul).');
     const b = await corps(ctx, S.tache);
@@ -267,7 +287,7 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
   r.post('/api/machines/:ref/remote', async ctx => {
     session(ctx, { role: 'membre' });
     const { idx } = await corps(ctx, S.acces);
-    const m = parc.machine(machine(ctx.params.ref));
+    const m = parc.machine(machine(ctx.params.ref, ctx));
     const entrees = parc.consolesEffectives(m);
     if (!entrees.length) throw new ErreurHttp(409, 'Aucun accès distant configuré pour cette machine.');
     if (idx >= entrees.length) throw new ErreurHttp(404, 'Accès introuvable.');
@@ -294,22 +314,22 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
   r.put('/api/machines/:ref/consoles', async ctx => {
     session(ctx, { role: 'admin', renfort: true });
     const b = await corps(ctx, S.consoles);
-    const id = machine(ctx.params.ref);
+    const id = machine(ctx.params.ref, ctx);
     let entrees; try { entrees = normaliser(b.consoles, nodeValide); } catch (e) { throw new ErreurHttp(422, e.message); }
     parc.enregistrerConsoles(id, entrees);
     journal.ecrire({ acteur: ctx.session.compte, action: 'consoles.modifiees', objet: parc.machine(id).host, ip: ctx.ip, details: { n: entrees.length, types: entrees.map(c => c.type).join(',') } });
-    return etatParc();
+    return etatParc(ctx);
   }, { role: 'admin' });
 
   r.put('/api/machines/:ref/mesh-node', async ctx => {
     session(ctx, { role: 'admin', renfort: true });
-    const id = machine(ctx.params.ref);
+    const id = machine(ctx.params.ref, ctx);
     const b = await corps(ctx, S.meshNode);
     const node = (b.mesh_node || '').trim();
     if (node && !nodeValide(node)) throw new ErreurHttp(422, 'Nœud MeshCentral invalide.');
     db.prepare('UPDATE machines SET mesh_node = ? WHERE id = ?').run(node || null, id);
     journal.ecrire({ acteur: ctx.session.compte, action: 'mesh.noeud', objet: parc.machine(id).host, ip: ctx.ip });
-    return etatParc();
+    return etatParc(ctx);
   }, { role: 'admin' });
 
   // GET montre l'empreinte et le sujet ; POST la confirme et l'épingle. Les deux
@@ -330,7 +350,7 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
     journal: f => journal.ecrire({ acteur: f.par?.compte || null, action: 'console.frappe.fin', objet: f.machine, resultat: f.etat === 'échec' ? 'erreur' : 'ok', details: { idx: f.idx, etat: f.etat, total: f.total, tapes: f.tapes, sautes: f.sautes } }),
   });
   const consoleFrappe = (ctx, idx) => {
-    const id = machine(ctx.params.ref);
+    const id = machine(ctx.params.ref, ctx);
     const c = parc.cibleVnc(id, idx);
     if (!c) throw new ErreurHttp(404, 'Pas de console VNC intégrée à cet index : la frappe passe par elle.');
     return { c, cle: `${id}/${idx}` };
@@ -359,14 +379,14 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
 
   r.get('/api/machines/:ref/pin', async ctx => {
     session(ctx, { role: 'admin', renfort: true });
-    const m = parc.machine(machine(ctx.params.ref));
+    const m = parc.machine(machine(ctx.params.ref, ctx));
     const { host, port } = ciblePinTLS(m, ctx.q);
     const vu = await observer(host, port).catch(carteEnEchec('Carte', m));
     return { fp: vu.fp, sujet: vu.sujet };
   }, { role: 'admin', requete: S.requetePin });
   r.post('/api/machines/:ref/pin', async ctx => {
     session(ctx, { role: 'admin', renfort: true });
-    const id = machine(ctx.params.ref);
+    const id = machine(ctx.params.ref, ctx);
     const m = parc.machine(id);
     const b = await corps(ctx, S.pin);
     const { host, port, idx, redfish: rf } = ciblePinTLS(m, { idx: b.idx ?? 0, redfish: b.redfish ? '1' : undefined });
@@ -380,7 +400,7 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
 
   r.put('/api/machines/:ref/redfish', async ctx => {
     session(ctx, { role: 'admin', renfort: true }); // identifiants d'appareil
-    const id = machine(ctx.params.ref);
+    const id = machine(ctx.params.ref, ctx);
     const b = await corps(ctx, S.redfish);
     const url = (b.url || '').trim();
     // Redfish s'authentifie en Basic : sans TLS, l'identifiant de la carte
@@ -390,11 +410,11 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
     if ((b.user || b.password) && !b.password) throw new ErreurHttp(422, 'Mot de passe requis.');
     parc.poserRedfish(id, { url, user: b.user, password: b.password });
     journal.ecrire({ acteur: ctx.session.compte, action: 'redfish.identifiants', objet: parc.machine(id).host, ip: ctx.ip });
-    return etatParc();
+    return etatParc(ctx);
   }, { role: 'admin' });
   r.get('/api/machines/:ref/power', async ctx => {
     session(ctx, { role: 'membre' });
-    const m = parc.machine(machine(ctx.params.ref));
+    const m = parc.machine(machine(ctx.params.ref, ctx));
     const conf = redfishPret(m);
     return await redfish.etat(conf.base, { user: conf.user, password: conf.password, pin: conf.pin }).catch(carteEnEchec('Alimentation illisible', m));
   }, { role: 'membre' });
@@ -406,7 +426,7 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
     const b = await corps(ctx, S.power);
     if (b.action !== 'on') portail.exiger(ctx, { role: 'admin', renfort: true });
     if (!debitPower.prendre(ctx.ip)) throw new ErreurHttp(429, 'Trop d\'actions, patiente un instant.');
-    const m = parc.machine(machine(ctx.params.ref));
+    const m = parc.machine(machine(ctx.params.ref, ctx));
     const conf = redfishPret(m);
     const used = await redfish.agir(conf.base, { user: conf.user, password: conf.password, pin: conf.pin }, b.action).catch(carteEnEchec('Action non faite', m));
     synapse?.alimentation(m.host, b.action);
@@ -424,16 +444,16 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
     db.prepare(`INSERT INTO machines(ref, host, ip, site, os, oskind, role, source, consoles, last_report, cree)
       VALUES(?,?,?,?,?,?,?,'kvm',?,?,?)`).run(ref, b.host, b.ip || '—', site, 'Carte d\'administration', 'hw', 'matériel', JSON.stringify(entrees), Date.now() / 1000, Date.now() / 1000);
     journal.ecrire({ acteur: ctx.session.compte, action: 'machine.ajoutee', objet: b.host, ip: ctx.ip, details: { type: b.ctype } });
-    return etatParc();
+    return etatParc(ctx);
   }, { role: 'admin' });
 
   r.del('/api/machines/:ref', ctx => {
     session(ctx, { role: 'admin', renfort: true });
-    const id = machine(ctx.params.ref);
+    const id = machine(ctx.params.ref, ctx);
     const m = parc.machine(id);
     parc.supprimer(id);
     journal.ecrire({ acteur: ctx.session.compte, action: 'machine.supprimee', objet: m.host, ip: ctx.ip });
-    return etatParc();
+    return etatParc(ctx);
   }, { role: 'admin' });
 
   r.get('/api/relays', ctx => { session(ctx); return { coverage: couverture() }; }, { role: 'lecture' });
@@ -441,7 +461,7 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
     const hub = estHub(ctx);
     const s = hub ? null : session(ctx, { role: 'membre' });
     if (!debitReveil.prendre(ctx.ip)) throw new ErreurHttp(429, 'Trop de réveils, patiente un instant.');
-    const m = parc.machine(machine(ctx.params.ref));
+    const m = parc.machine(machine(ctx.params.ref, ctx));
     const r2 = await reveiller(m, { acteur: hub ? 'hub' : ctx.session.compte, auteur: hub ? 'hub' : s.compteLigne.identifiant, auteurCompte: hub ? null : s.compte, ip: ctx.ip });
     return { ok: true, mac: r2.mac, methods: r2.methods };
   }, { hub: true, role: 'membre' });
@@ -453,7 +473,7 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
     session(ctx, { role: 'admin', renfort: true });
     const b = await corps(ctx, S.systeme);
     if (!debitPower.prendre(ctx.ip)) throw new ErreurHttp(429, 'Trop d\'actions, patiente un instant.');
-    const id = machine(ctx.params.ref);
+    const id = machine(ctx.params.ref, ctx);
     const m = parc.machine(id);
     if (m.source !== 'agent') throw new ErreurHttp(409, 'Cette machine n\'a pas d\'agent : son alimentation passe par sa carte de gestion.');
     if (taches.enAttente(id) >= 20) throw new ErreurHttp(429, 'Trop de tâches en attente sur cette machine.');
@@ -470,7 +490,7 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
     session(ctx, { role: 'admin', renfort: true });
     const b = await corps(ctx, S.priseEnMain);
     if (!cfg.priseEnMain) throw new ErreurHttp(409, 'Prise en main désactivée dans les réglages (NEXARC_REMOTE_CONTROL).');
-    const id = machine(ctx.params.ref);
+    const id = machine(ctx.params.ref, ctx);
     const c = canaux?.etatPublic(id) || { connecte: false };
     if (!c.connecte) throw new ErreurHttp(409, 'L\'agent de cette machine n\'a pas de canal ouvert : hors ligne, ou agent d\'avant 2.7.0 (mets-le à jour).');
     if (b.type === 'terminal' && !c.terminal) throw new ErreurHttp(409, 'Terminal désactivé sur ce poste.');
@@ -498,7 +518,7 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
   };
   r.post('/api/machines/:ref/agent-maj', ctx => {
     const s = session(ctx, { role: 'admin', renfort: true });
-    const id = machine(ctx.params.ref);
+    const id = machine(ctx.params.ref, ctx);
     if (parc.machine(id).source !== 'agent') throw new ErreurHttp(409, 'Cette machine n\'a pas d\'agent.');
     if (taches.enAttente(id) >= 20) throw new ErreurHttp(429, 'Trop de tâches en attente sur cette machine.');
     const { t, m, recent } = lancerMiseAJour(id, s);
@@ -517,7 +537,21 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
     return { ok: true, n: ids.length, version };
   }, { role: 'admin' });
 
-  r.get('/api/automations', ctx => { session(ctx); return { automations: parc.automatisations() }; }, { role: 'lecture' });
+  // Un compte limité ne voit et ne touche que les automatisations qui visent
+  // l'un de ses parcs, ou l'un de ses postes ; il n'en crée pas d'autres.
+  const autoVisible = (ctx, a) => {
+    if (!limite(ctx)) return true;
+    if (a.cible === 'site') return acces.voitSite(ctx.session, a.cible_val);
+    if (a.cible === 'host') { const m = db.prepare('SELECT id FROM machines WHERE host = ?').get(a.cible_val); return !!m && acces.voitMachine(ctx.session, m.id); }
+    return false;
+  };
+  const autosDe = ctx => parc.automatisations().filter(a => autoVisible(ctx, a));
+  const autoDe = (ctx, ref) => {
+    const a = db.prepare('SELECT * FROM automatisations WHERE ref = ?').get(ref);
+    if (!a || !autoVisible(ctx, a)) throw new ErreurHttp(404, 'Automatisation introuvable.');
+    return a;
+  };
+  r.get('/api/automations', ctx => { session(ctx); return { automations: autosDe(ctx) }; }, { role: 'lecture' });
   // Une automatisation « commande libre » est une commande libre répétée : même
   // réglage (NEXARC_ALLOW_EXEC), même rôle, même renfort, à chaque geste qui
   // la fait exister ou exécuter.
@@ -533,37 +567,36 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
     const defaut = chargeRefusee(b.kind, b.payload.trim());
     if (defaut) throw new ErreurHttp(422, defaut);
     if (b.cible !== 'tous' && !b.cible_val.trim()) throw new ErreurHttp(422, 'Précise la cible.');
+    if (!autoVisible(ctx, { cible: b.cible, cible_val: b.cible_val.trim() })) refus('Ce compte ne vise que ses parcs ou ses postes.');
     if (db.prepare('SELECT COUNT(*) n FROM automatisations').get().n >= MAX_AUTOMATISATIONS) throw new ErreurHttp(409, `${MAX_AUTOMATISATIONS} automatisations au plus : supprime celles qui ne servent plus.`);
     const ref = crypto.randomBytes(12).toString('base64url');
     db.prepare(`INSERT INTO automatisations(ref, nom, kind, payload, cible, cible_val, toutes_h, heure, actif) VALUES(?,?,?,?,?,?,?,?,1)`)
       .run(ref, b.nom, b.kind, b.payload.trim(), b.cible, b.cible_val.trim(), b.toutes_h, b.heure);
     journal.ecrire({ acteur: ctx.session.compte, action: 'automatisation.creee', objet: b.nom, ip: ctx.ip, details: { kind: b.kind } });
-    return { automations: parc.automatisations() };
+    return { automations: autosDe(ctx) };
   }, { role: 'membre' });
   r.put('/api/automations/:ref', ctx => {
     session(ctx, { role: 'membre' });
-    const a = db.prepare('SELECT id, nom, kind FROM automatisations WHERE ref = ?').get(ctx.params.ref);
-    if (!a) throw new ErreurHttp(404, 'Automatisation introuvable.');
+    const a = autoDe(ctx, ctx.params.ref);
     const actif = ctx.q.enabled === 'true';
     if (actif) commandeLibre(ctx, a.kind);
     else if (a.kind === 'cmd') portail.exiger(ctx, { role: 'admin', renfort: true });
     db.prepare('UPDATE automatisations SET actif = ? WHERE id = ?').run(actif ? 1 : 0, a.id);
     journal.ecrire({ acteur: ctx.session.compte, action: actif ? 'automatisation.activee' : 'automatisation.suspendue', objet: a.nom, ip: ctx.ip, details: { kind: a.kind } });
-    return { automations: parc.automatisations() };
+    return { automations: autosDe(ctx) };
   }, { role: 'membre', requete: S.activation });
   r.del('/api/automations/:ref', ctx => {
     session(ctx, { role: 'admin', renfort: true });
-    const a = db.prepare('SELECT id, nom, kind FROM automatisations WHERE ref = ?').get(ctx.params.ref);
-    if (a) {
+    const a = db.prepare('SELECT * FROM automatisations WHERE ref = ?').get(ctx.params.ref);
+    if (a && autoVisible(ctx, a)) {
       db.prepare('DELETE FROM automatisations WHERE id = ?').run(a.id);
       journal.ecrire({ acteur: ctx.session.compte, action: 'automatisation.supprimee', objet: a.nom, ip: ctx.ip, details: { kind: a.kind } });
     }
-    return { automations: parc.automatisations() };
+    return { automations: autosDe(ctx) };
   }, { role: 'admin' });
   r.post('/api/automations/:ref/run', ctx => {
     session(ctx, { role: 'membre' });
-    const a = db.prepare('SELECT * FROM automatisations WHERE ref = ?').get(ctx.params.ref);
-    if (!a) throw new ErreurHttp(404, 'Automatisation introuvable.');
+    const a = autoDe(ctx, ctx.params.ref);
     commandeLibre(ctx, a.kind);
     const n = taches.lancer(a, { acteur: ctx.session.compte });
     return { ok: true, queued: n };
@@ -571,11 +604,13 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
 
   r.get('/api/settings', ctx => {
     session(ctx);
-    const n = db.prepare("SELECT COUNT(*) n FROM machines WHERE source = 'agent'").get().n;
+    const vis = acces.visibles(ctx.session);
+    const n = db.prepare("SELECT id FROM machines WHERE source = 'agent'").all().filter(m => !vis || vis.has(m.id)).length;
     return {
+      limite: !!limite(ctx),
       collect_interval: cfg.intervalle, offline_after: cfg.horsLigneApres, real_agents: n, exec: cfg.commandeLibre,
       mesh: { enabled: meshActif(), url: cfg.meshUrl || '', embed: cfg.meshEmbed, autologin: !!(cfg.meshCle && cfg.meshUser) },
-      alertes: { hors_ligne_min: cfg.alerteHorsLigneMin, correctifs_jours: cfg.alerteCorrectifsJours, disque_pct: cfg.alerteDisquePct, risque: cfg.alerteRisque },
+      alertes: { hors_ligne_min: cfg.alerteHorsLigneMin, correctifs_jours: cfg.alerteCorrectifsJours, disque_pct: cfg.alerteDisquePct, risque: cfg.alerteRisque, usure_disque_pct: cfg.alerteUsureDisquePct, batterie_pct: cfg.alerteBatteriePct, materiel_jours: cfg.alerteMaterielJours },
     };
   }, { role: 'lecture' });
 
@@ -591,10 +626,11 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
     const demande = b.site.trim() || 'Agents';
     const defaut = enroll.controler(base, { site: demande, nom }) || (NOM_PARC.test(demande) ? null : 'Nom de parc : lettres, chiffres, espace, point, tiret, parenthèses (40 au plus).');
     if (defaut) throw new ErreurHttp(422, defaut);
+    if (limite(ctx) && !acces.voitSite(ctx.session, demande)) refus('Ce compte n\'inscrit des postes que dans ses parcs.');
     // Le parc choisi, sous son nom exact (créé s'il n'existait pas encore).
     const site = parc.assurerParc(demande).nom;
     const { code, expire_dans } = agents.nouveauCode({ site, nom, relais });
-    const sites = parc.parcs().map(p => p.nom);
+    const sites = parc.parcs().map(p => p.nom).filter(n => acces.voitSite(ctx.session, n));
     const commands = {}, downloads = {};
     for (const os of ['windows', 'macos', 'linux']) {
       commands[os] = enroll.uneLigne(os, base, code, { site, nom, relais });
@@ -694,7 +730,7 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
     const { sha256, version } = codeDistribue();
     // L'agent récent compare cette empreinte à la sienne : différente, il se
     // met à jour de lui-même (sauf « maj_auto » à false dans sa configuration).
-    return { ...taches.relever(m.id, cfg.delaiTache), agent: { sha256, version } };
+    return { ...taches.relever(m.id, cfg.delaiTache), agent: { sha256, version }, moniteurs: supervision.pourAgent(m) };
   }, { public: true });
 
   // Le code de l'agent, à un agent inscrit seulement (son jeton) : il vérifie
@@ -822,6 +858,8 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
     return [...cover.values()].map(e => ({ ...e, covered: e.relays.some(r2 => r2.online) || e.online_emitters >= 2 })).sort((a, b) => a.subnet.localeCompare(b.subnet));
   }
 
+  const rmm = routesRmm(r, { cfg, db, parc, taches, journal, portail, acces, correctifs, supervision, scripts, session, machine, corps, refus, agentDe, limite, S_ingest: S.ingest });
+
   // Aiguillage : renvoie vrai si la requête était pour l'API. Journalise les
   // refus d'accès (403) qui ne viennent pas déjà du socle.
   return {
@@ -852,6 +890,7 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
       return true;
     },
     routeur: r,
+    rmm,
     frappes,
     geste,
   };

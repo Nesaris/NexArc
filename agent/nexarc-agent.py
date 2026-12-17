@@ -38,6 +38,7 @@ import ssl
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -56,8 +57,9 @@ try:
 except ImportError:
     sys.exit('requests requis :  pip install psutil requests')
 
-VERSION = '2.9.1'
-KINDS = {'cmd', 'install', 'uninstall', 'inventory', 'update', 'wol', 'eteindre', 'redemarrer', 'reveil-prep', 'preparer-ecran', 'agent-maj'}
+VERSION = '2.11.0'
+KINDS = {'cmd', 'install', 'uninstall', 'inventory', 'update', 'wol', 'eteindre', 'redemarrer', 'reveil-prep', 'preparer-ecran', 'agent-maj',
+         'correctifs', 'script', 'gestion'}
 PAQUET = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._+:@/-]{0,120}$')
 SORTIE_MAX = 100_000
 # Un jeton refusé (révoqué, machine supprimée) ne redevient pas bon en
@@ -419,8 +421,407 @@ def collect_inventory():
     except (OSError, AttributeError):
         pass  # interfaces illisibles (droits, plateforme) : l'inventaire part sans elles
     inv['nics'] = nics[:8]
+    materiel = collect_materiel()
+    for cle in ('serial', 'model'):
+        if materiel.get(cle) and not inv.get(cle):
+            inv[cle] = materiel.pop(cle)
+        else:
+            materiel.pop(cle, None)
+    inv.update(materiel)
     return inv
 
+
+# ── Matériel détaillé ───────────────────────────────────────────────────────
+# BIOS, carte mère, barrettes, disques physiques (santé), cartes graphiques,
+# écrans, TPM, démarrage sécurisé, batterie, réseau et système. Tout est lu
+# au mieux : ce qui manque (droits, VM, outil absent) part vide, jamais
+# inventé. Les analyseurs sont des fonctions pures, essayées dans test_agent.py.
+LIMITES_MATERIEL = {'memory': 32, 'physical_disks': 16, 'gpus': 6, 'monitors': 8, 'net': 8}
+
+
+def borne_materiel(v, prof=0):
+    """Chaînes coupées à 120, listes bornées, vides retirés : l'inventaire reste petit."""
+    if isinstance(v, dict):
+        out = {}
+        for k, x in v.items():
+            x = borne_materiel(x, prof + 1)
+            if x not in (None, '', [], {}):
+                if isinstance(x, list) and k in LIMITES_MATERIEL:
+                    x = x[:LIMITES_MATERIEL[k]]
+                out[str(k)[:40]] = x
+        return out
+    if isinstance(v, list):
+        return [y for y in (borne_materiel(x, prof + 1) for x in v[:32]) if y not in (None, '', [], {})]
+    if isinstance(v, str):
+        v = v.strip().strip('\x00').strip()
+        return v[:120]
+    if isinstance(v, bool) or v is None:
+        return v
+    if isinstance(v, (int, float)):
+        return round(v, 2) if isinstance(v, float) else v
+    return str(v)[:120]
+
+
+def entier(v):
+    try:
+        return int(float(str(v).strip().split()[0]))
+    except (ValueError, IndexError, TypeError):
+        return None
+
+
+# Valeurs bidon que les fabricants laissent dans le DMI.
+DMI_BIDON = re.compile(r'^(to be filled by o\.?e\.?m\.?|default string|not specified|none|system serial number|0+|unknown|n/a|\s*)$', re.I)
+
+
+def dmi_propre(v):
+    v = (v or '').strip()
+    return '' if DMI_BIDON.match(v) else v
+
+
+def analyser_dmidecode_memoire(sortie):
+    """dmidecode -t 17 → (barrettes posées, nombre d'emplacements)."""
+    barrettes, emplacements = [], 0
+    for bloc in re.split(r'\n(?=Handle )', sortie or ''):
+        if 'Memory Device' not in bloc:
+            continue
+        emplacements += 1
+        champs = {}
+        for ligne in bloc.splitlines():
+            if ':' in ligne and ligne.startswith(('\t', ' ')):
+                k, v = ligne.strip().split(':', 1)
+                champs[k.strip()] = v.strip()
+        taille = champs.get('Size', '')
+        if not taille or taille.lower().startswith(('no module', 'not installed', 'unknown')):
+            continue
+        n = entier(taille) or 0
+        go = n / 1024 if 'MB' in taille else n * 1024 if 'TB' in taille else n
+        barrettes.append({
+            'slot': champs.get('Locator', ''), 'size_gb': round(go, 1),
+            'type': dmi_propre(champs.get('Type', '')), 'speed': entier(champs.get('Configured Memory Speed') or champs.get('Speed') or ''),
+            'vendor': dmi_propre(champs.get('Manufacturer', '')), 'part': dmi_propre(champs.get('Part Number', '')),
+            'serial': dmi_propre(champs.get('Serial Number', '')),
+        })
+    return barrettes, emplacements
+
+
+def analyser_edid(octets):
+    """Nom, numéro de série et fabricant d'un écran depuis son EDID (128 octets ou plus)."""
+    if not octets or len(octets) < 128 or octets[:8] != b'\x00\xff\xff\xff\xff\xff\xff\x00':
+        return None
+    code = (octets[8] << 8) | octets[9]
+    fab = ''.join(chr(((code >> s) & 0x1f) + 64) for s in (10, 5, 0))
+    ecran = {'vendor': fab if fab.isalpha() else ''}
+    for i in range(54, 126, 18):
+        d = octets[i:i + 18]
+        if d[0:2] == b'\x00\x00' and d[3] in (0xfc, 0xff):
+            texte = d[5:18].split(b'\x0a')[0].decode('ascii', 'replace').strip()
+            ecran['name' if d[3] == 0xfc else 'serial'] = texte
+    if not ecran.get('serial'):
+        num = int.from_bytes(octets[12:16], 'little')
+        if num:
+            ecran['serial'] = str(num)
+    annee = 1990 + octets[17] if octets[17] else None
+    if annee:
+        ecran['year'] = annee
+    return ecran
+
+
+def analyser_lspci_gpu(sortie):
+    """lspci -mm → cartes graphiques (classes VGA, 3D, Display)."""
+    out = []
+    for ligne in (sortie or '').splitlines():
+        champs = re.findall(r'"([^"]*)"', ligne)
+        if len(champs) >= 3 and re.search(r'VGA|3D|Display', champs[0]):
+            out.append({'name': ('%s %s' % (champs[1], champs[2])).strip()})
+    return out
+
+
+def analyser_smartctl(texte):
+    """smartctl -j (une sortie) → santé, usure, température, heures."""
+    try:
+        j = json.loads(texte)
+    except (ValueError, TypeError):
+        return {}
+    out = {}
+    st = j.get('smart_status')
+    if isinstance(st, dict) and 'passed' in st:
+        out['health'] = 'Healthy' if st['passed'] else 'Failing'
+    t = (j.get('temperature') or {}).get('current')
+    if isinstance(t, (int, float)):
+        out['temp_c'] = t
+    h = (j.get('power_on_time') or {}).get('hours')
+    if isinstance(h, (int, float)):
+        out['hours'] = h
+    nv = j.get('nvme_smart_health_information_log') or {}
+    if isinstance(nv.get('percentage_used'), (int, float)):
+        out['wear_pct'] = nv['percentage_used']
+    else:
+        for attr in (j.get('ata_smart_attributes') or {}).get('table', []):
+            if attr.get('id') in (177, 231, 233) and isinstance(attr.get('value'), int):
+                # Ces attributs donnent la vie restante en % : l'usure en est le complément.
+                out['wear_pct'] = max(0, 100 - attr['value']) if attr['id'] != 233 else max(0, 100 - attr['value'])
+                break
+    return out
+
+
+def analyser_wifi_netsh(sortie):
+    """netsh wlan show interfaces → réseau et signal de l'interface connectée."""
+    ssid = signal = None
+    for ligne in (sortie or '').splitlines():
+        k, _, v = ligne.partition(':')
+        k = k.strip().lower()
+        if k == 'ssid':
+            ssid = v.strip()
+        elif k == 'signal':
+            signal = entier(v.replace('%', ''))
+    return {'ssid': ssid, 'signal_pct': signal} if ssid else {}
+
+
+def analyser_resolv(texte):
+    return [l.split()[1] for l in (texte or '').splitlines() if l.startswith('nameserver') and len(l.split()) > 1][:4]
+
+
+def passerelle_linux(texte):
+    """/proc/net/route → {interface: passerelle IPv4 par défaut}."""
+    out = {}
+    for ligne in (texte or '').splitlines()[1:]:
+        c = ligne.split()
+        if len(c) > 2 and c[1] == '00000000' and c[2] != '00000000':
+            out[c[0]] = socket.inet_ntoa(struct.pack('<I', int(c[2], 16)))
+    return out
+
+
+def analyser_system_profiler(j):
+    """system_profiler -json (macOS) → morceaux d'inventaire."""
+    inv = {}
+    hw = ((j.get('SPHardwareDataType') or [{}])[0]) or {}
+    inv['bios'] = {'vendor': 'Apple', 'version': hw.get('boot_rom_version', '')}
+    if hw.get('serial_number'):
+        inv['serial'] = hw['serial_number']
+    if hw.get('machine_name'):
+        inv['model'] = ('%s %s' % (hw.get('machine_name', ''), hw.get('machine_model', ''))).strip()
+    barrettes = []
+    for groupe in j.get('SPMemoryDataType') or []:
+        for b in (groupe.get('_items') or [groupe]):
+            taille = b.get('dimm_size') or b.get('SPMemoryDataType') or ''
+            if not taille or 'empty' in str(taille).lower():
+                continue
+            barrettes.append({'slot': b.get('_name', ''), 'size_gb': entier(taille), 'type': b.get('dimm_type', ''),
+                              'speed': entier(b.get('dimm_speed', '')), 'vendor': b.get('dimm_manufacturer', ''),
+                              'part': b.get('dimm_part_number', ''), 'serial': b.get('dimm_serial_number', '')})
+    inv['memory'] = barrettes
+    disques = []
+    for cle, media in (('SPNVMeDataType', 'NVMe'), ('SPSerialATADataType', '')):
+        for ctrl in j.get(cle) or []:
+            for d in ctrl.get('_items') or []:
+                sm = str(d.get('smart_status', ''))
+                disques.append({'model': d.get('device_model') or d.get('_name', ''), 'serial': d.get('device_serial', ''),
+                                'size_gb': round(entier(d.get('size_in_bytes')) / 1e9) if entier(d.get('size_in_bytes')) else None,
+                                'media': media or ('SSD' if 'yes' in str(d.get('spsata_medium_type', '') or d.get('spsata_solid_state', '')).lower() else ''),
+                                'health': 'Healthy' if sm.lower() == 'verified' else ('Failing' if sm else '')})
+    inv['physical_disks'] = disques
+    gpus, ecrans = [], []
+    for g in j.get('SPDisplaysDataType') or []:
+        gpus.append({'name': g.get('sppci_model') or g.get('_name', ''), 'vram_gb': entier(g.get('spdisplays_vram') or g.get('spdisplays_vram_shared') or '')})
+        for e in g.get('spdisplays_ndrvs') or []:
+            ecrans.append({'name': e.get('_name', ''), 'serial': e.get('_spdisplays_display-serial-number', '') or e.get('spdisplays_display-serial-number', ''),
+                           'resolution': e.get('_spdisplays_resolution', '') or e.get('spdisplays_resolution', '')})
+    inv['gpus'], inv['monitors'] = gpus, ecrans
+    for p in j.get('SPPowerDataType') or []:
+        bat = p.get('sppower_battery_health_info')
+        if isinstance(bat, dict):
+            inv['battery'] = {'cycles': entier(bat.get('sppower_battery_cycle_count')),
+                              'health_pct': entier(str(bat.get('sppower_battery_health_maximum_capacity', '')).replace('%', '')),
+                              'condition': bat.get('sppower_battery_health', '')}
+    return inv
+
+
+MATERIEL_WINDOWS = r'''
+$ErrorActionPreference='SilentlyContinue'
+$o=@{}
+$b=Get-CimInstance Win32_BIOS
+$o.bios=@{vendor=$b.Manufacturer;version=$b.SMBIOSBIOSVersion;date=$(if($b.ReleaseDate){$b.ReleaseDate.ToString('yyyy-MM-dd')})}
+$m=Get-CimInstance Win32_BaseBoard
+$o.board=@{vendor=$m.Manufacturer;model=$m.Product;serial=$m.SerialNumber}
+$o.memory=@(Get-CimInstance Win32_PhysicalMemory|%{@{slot=$_.DeviceLocator;size_gb=[math]::Round($_.Capacity/1GB,1);speed=$_.ConfiguredClockSpeed;smbios_type=$_.SMBIOSMemoryType;vendor=$_.Manufacturer;part=$_.PartNumber;serial=$_.SerialNumber}})
+$o.memory_slots=(Get-CimInstance Win32_PhysicalMemoryArray|Measure-Object -Property MemoryDevices -Sum).Sum
+$o.physical_disks=@(Get-PhysicalDisk|%{$r=$_|Get-StorageReliabilityCounter;@{model=$_.FriendlyName;serial=$_.SerialNumber;size_gb=[math]::Round($_.Size/1GB);media="$($_.MediaType)";bus="$($_.BusType)";health="$($_.HealthStatus)";wear_pct=$r.Wear;temp_c=$r.Temperature;hours=$r.PowerOnHours}})
+$o.gpus=@(Get-CimInstance Win32_VideoController|%{@{name=$_.Name;driver=$_.DriverVersion;vram_gb=$(if($_.AdapterRAM -gt 0){[math]::Round($_.AdapterRAM/1GB,1)})}})
+$o.monitors=@(Get-CimInstance -Namespace root\wmi WmiMonitorID|%{@{name=(-join[char[]]($_.UserFriendlyName|?{$_}));vendor=(-join[char[]]($_.ManufacturerName|?{$_}));serial=(-join[char[]]($_.SerialNumberID|?{$_}));year=$_.YearOfManufacture}})
+$t=Get-CimInstance -Namespace root\cimv2\security\microsofttpm Win32_Tpm
+$o.tpm=@{present=[bool]$t;version=$(if($t){($t.SpecVersion -split ',')[0].Trim()});enabled=$t.IsEnabled_InitialValue}
+try{$o.secure_boot=[bool](Confirm-SecureBootUEFI)}catch{}
+$bs=Get-CimInstance -Namespace root\wmi BatteryStaticData|Select-Object -First 1
+if($bs){$bf=Get-CimInstance -Namespace root\wmi BatteryFullChargedCapacity|Select-Object -First 1;$bc=Get-CimInstance -Namespace root\wmi BatteryCycleCount|Select-Object -First 1
+$o.battery=@{design_mwh=$bs.DesignedCapacity;full_mwh=$bf.FullChargedCapacity;cycles=$bc.CycleCount}}
+$os=Get-CimInstance Win32_OperatingSystem;$cs=Get-CimInstance Win32_ComputerSystem
+$o.system=@{build=$os.BuildNumber;edition=$os.Caption;install=$(if($os.InstallDate){$os.InstallDate.ToString('yyyy-MM-dd')});user=$cs.UserName;domain=$cs.Domain;joined=[bool]$cs.PartOfDomain}
+$o.net=@(Get-NetAdapter -Physical|?{$_.Status -eq 'Up'}|%{$c=Get-NetIPConfiguration -InterfaceIndex $_.ifIndex;$i=Get-NetIPInterface -InterfaceIndex $_.ifIndex -AddressFamily IPv4;@{name=$_.Name;description=$_.InterfaceDescription;speed_mbps=[int64]($_.Speed/1000000);gateway="$($c.IPv4DefaultGateway.NextHop)";dns=@($c.DNSServer|?{$_.AddressFamily -eq 2}|%{$_.ServerAddresses});dhcp=($i.Dhcp -eq 'Enabled');wireless=($_.PhysicalMediaType -match '802.11')}})
+$o|ConvertTo-Json -Depth 5 -Compress
+'''
+
+# SMBIOSMemoryType → nom courant.
+TYPES_MEMOIRE = {20: 'DDR', 21: 'DDR2', 24: 'DDR3', 26: 'DDR4', 27: 'LPDDR', 28: 'LPDDR2', 29: 'LPDDR3', 30: 'LPDDR4', 34: 'DDR5', 35: 'LPDDR5'}
+
+
+def analyser_materiel_windows(texte):
+    try:
+        j = json.loads(texte)
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(j, dict):
+        return {}
+    for cle in ('memory', 'physical_disks', 'gpus', 'monitors', 'net'):
+        v = j.get(cle)
+        j[cle] = v if isinstance(v, list) else ([v] if isinstance(v, dict) else [])
+    for b in j['memory']:
+        b['type'] = TYPES_MEMOIRE.get(b.pop('smbios_type', None), '')
+        for k in ('vendor', 'part', 'serial'):
+            b[k] = dmi_propre(str(b.get(k) or ''))
+    for d in j['physical_disks']:
+        if d.get('media') in ('Unspecified', '0'):
+            d['media'] = ''
+        if d.get('bus') == 'NVMe':
+            d['media'] = 'NVMe'
+    bat = j.get('battery')
+    if isinstance(bat, dict) and bat.get('design_mwh') and bat.get('full_mwh'):
+        bat['health_pct'] = min(100, round(bat['full_mwh'] * 100 / bat['design_mwh']))
+    for n in j['net']:
+        if isinstance(n.get('dns'), str):
+            n['dns'] = [n['dns']]
+        if not n.get('gateway'):
+            n.pop('gateway', None)
+    if isinstance(j.get('board'), dict):
+        j['board'] = {k: dmi_propre(str(v or '')) for k, v in j['board'].items()}
+    return j
+
+
+def lire(chemin, binaire=False):
+    try:
+        with open(chemin, 'rb' if binaire else 'r') as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError):
+        return b'' if binaire else ''
+
+
+def materiel_linux():
+    dmi = lambda n: dmi_propre(lire('/sys/class/dmi/id/' + n))  # noqa: E731
+    inv = {
+        'bios': {'vendor': dmi('bios_vendor'), 'version': dmi('bios_version'), 'date': dmi('bios_date')},
+        'board': {'vendor': dmi('board_vendor'), 'model': dmi('board_name'), 'serial': dmi('board_serial')},
+    }
+    if shutil.which('dmidecode'):
+        rc, out = run(['dmidecode', '-t', '17'], 20, ENV_C)
+        if rc == 0:
+            inv['memory'], inv['memory_slots'] = analyser_dmidecode_memoire(out)
+    disques = []
+    rc, out = run(['lsblk', '-J', '-d', '-b', '-o', 'NAME,MODEL,SERIAL,SIZE,ROTA,TRAN,TYPE'], 15, ENV_C)
+    try:
+        liste = json.loads(out).get('blockdevices', []) if rc == 0 else []
+    except ValueError:
+        liste = []
+    smart = shutil.which('smartctl')
+    for d in liste:
+        if d.get('type') != 'disk' or str(d.get('name', '')).startswith(('loop', 'zram', 'ram')):
+            continue
+        tran = (d.get('tran') or '').lower()
+        disque = {'model': d.get('model') or '', 'serial': d.get('serial') or '', 'size_gb': round(int(d.get('size') or 0) / 1e9),
+                  'media': 'NVMe' if tran == 'nvme' else ('HDD' if d.get('rota') in (True, '1', 1) else 'SSD'), 'bus': tran.upper()}
+        if smart:
+            _, s = run([smart, '-j', '-H', '-A', '/dev/' + d['name']], 20, ENV_C)
+            disque.update(analyser_smartctl(s))
+        disques.append(disque)
+    inv['physical_disks'] = disques
+    if shutil.which('lspci'):
+        rc, out = run(['lspci', '-mm'], 15, ENV_C)
+        if rc == 0:
+            inv['gpus'] = analyser_lspci_gpu(out)
+    ecrans = []
+    for chemin in sorted(glob.glob('/sys/class/drm/card*-*/edid')):
+        if lire(os.path.join(os.path.dirname(chemin), 'status')).strip() == 'connected':
+            e = analyser_edid(lire(chemin, True))
+            if e:
+                ecrans.append(e)
+    inv['monitors'] = ecrans
+    if os.path.isdir('/sys/class/tpm/tpm0'):
+        inv['tpm'] = {'present': True, 'version': '2.0' if lire('/sys/class/tpm/tpm0/tpm_version_major').strip() == '2' else '1.2'}
+    else:
+        inv['tpm'] = {'present': False}
+    sb = glob.glob('/sys/firmware/efi/efivars/SecureBoot-*')
+    if sb:
+        o = lire(sb[0], True)
+        inv['secure_boot'] = bool(o and o[-1] == 1)
+    elif os.path.isdir('/sys/firmware/efi'):
+        inv['secure_boot'] = None
+    for bat in sorted(glob.glob('/sys/class/power_supply/BAT*')):
+        f = lambda n: entier(lire(os.path.join(bat, n)))  # noqa: E731
+        conception, plein = f('energy_full_design') or f('charge_full_design'), f('energy_full') or f('charge_full')
+        inv['battery'] = {'cycles': f('cycle_count'), 'health_pct': min(100, round(plein * 100 / conception)) if conception and plein else None,
+                          'model': lire(os.path.join(bat, 'model_name')).strip()}
+        break
+    routes = passerelle_linux(lire('/proc/net/route'))
+    dns = analyser_resolv(lire('/etc/resolv.conf'))
+    reseau = []
+    for nom in sorted(os.listdir('/sys/class/net')) if os.path.isdir('/sys/class/net') else []:
+        base = '/sys/class/net/' + nom
+        if nom == 'lo' or not os.path.exists(base + '/device') or lire(base + '/operstate').strip() != 'up':
+            continue
+        sans_fil = os.path.isdir(base + '/wireless')
+        n = {'name': nom, 'speed_mbps': entier(lire(base + '/speed')) if not sans_fil else None, 'gateway': routes.get(nom, ''), 'dns': dns, 'wireless': sans_fil}
+        if sans_fil and shutil.which('iw'):
+            rc, out = run(['iw', 'dev', nom, 'link'], 10, ENV_C)
+            m1, m2 = re.search(r'SSID: (.+)', out), re.search(r'signal: (-?\d+)', out)
+            if m1:
+                n['ssid'] = m1.group(1).strip()
+            if m2:
+                n['signal_dbm'] = int(m2.group(1))
+        reseau.append(n)
+    inv['net'] = reseau
+    install = lire('/var/log/installer/media-info') and os.path.getmtime('/var/log/installer')
+    inv['system'] = {'install': time.strftime('%Y-%m-%d', time.gmtime(install)) if install else ''}
+    return inv
+
+
+def materiel_mac():
+    rc, out = run(['system_profiler', '-json', 'SPHardwareDataType', 'SPMemoryDataType', 'SPNVMeDataType',
+                   'SPSerialATADataType', 'SPDisplaysDataType', 'SPPowerDataType'], 90, ENV_C)
+    try:
+        inv = analyser_system_profiler(json.loads(out)) if rc == 0 else {}
+    except ValueError:
+        inv = {}
+    rc, out = run(['networksetup', '-getairportnetwork', 'en0'], 10, ENV_C)
+    m = re.search(r'Network: (.+)', out or '')
+    inv['net'] = [{'name': 'en0', 'ssid': m.group(1).strip(), 'wireless': True}] if m else []
+    return inv
+
+
+def collect_materiel():
+    try:
+        if IS_WIN:
+            rc, out = run(POWERSHELL + [MATERIEL_WINDOWS], 120)
+            inv = analyser_materiel_windows(out) if rc == 0 else {}
+            if not any(n.get('ssid') for n in inv.get('net', [])):
+                rc, out = run(['netsh', 'wlan', 'show', 'interfaces'], 10)
+                w = analyser_wifi_netsh(out) if rc == 0 else {}
+                for n in inv.get('net', []):
+                    if n.get('wireless') and w:
+                        n.update(w)
+        elif IS_MAC:
+            inv = materiel_mac()
+        else:
+            inv = materiel_linux()
+    except Exception as e:  # noqa: BLE001 — inventaire au mieux : le reste part quand même
+        journal('[nexarc-agent] matériel :', e)
+        inv = {}
+    systeme = inv.setdefault('system', {})
+    try:
+        systeme['boot'] = int(psutil.boot_time())
+        if not systeme.get('user'):
+            u = psutil.users()
+            systeme['user'] = u[0].name if u else ''
+    except (OSError, AttributeError):
+        pass
+    return borne_materiel(inv)
 
 def collect_software():
     apps = []
@@ -497,7 +898,7 @@ def collect_updates():
                 for line in out.splitlines():
                     parts = [c for c in line.split('  ') if c.strip()]
                     if len(parts) >= 4 and not line.lower().startswith(('name', '---')):
-                        ups.append({'name': parts[0].strip(), 'current': parts[2].strip(), 'available': parts[3].strip(), 'security': False, 'kind': 'Application'})
+                        ups.append({'name': parts[0].strip(), 'id': parts[1].strip(), 'current': parts[2].strip(), 'available': parts[3].strip(), 'security': False, 'kind': 'Application'})
             ps = ('$s=New-Object -ComObject Microsoft.Update.Session;$r=$s.CreateUpdateSearcher().Search("IsInstalled=0");'
                   '$r.Updates | ForEach-Object { $_.Title + "|" + (($_.Categories | ForEach-Object {$_.Name}) -join ",") }')
             rc, out = run(['powershell', '-NoProfile', '-Command', ps], 120)
@@ -505,7 +906,7 @@ def collect_updates():
                 for line in out.splitlines():
                     if '|' in line:
                         titre, cats = line.split('|', 1)
-                        ups.append({'name': titre.strip(), 'current': '', 'available': '', 'security': 'security' in cats.lower(), 'kind': 'Système'})
+                        ups.append({'name': titre.strip(), 'id': kb_de_titre(titre), 'current': '', 'available': '', 'security': 'security' in cats.lower(), 'kind': 'Système'})
         elif IS_MAC:
             rc, out = run(['softwareupdate', '-l'], 120)
             for line in out.splitlines():
@@ -674,7 +1075,483 @@ def run_job(job, timeout, ctx=None):
         return 1, str(e)
     if kind == 'cmd':
         return run(shell_fixe(payload), timeout)
+    if kind == 'correctifs':
+        return correctifs(payload, timeout)
+    if kind == 'script':
+        return executer_script(payload)
+    if kind == 'gestion':
+        return gestion(payload, ctx)
     return 1, 'type de tâche inconnu'
+
+# ---------------------------------------------------------------------------
+# Correctifs : ce que la politique a approuvé, installé avec les outils du
+# poste. Chaque nom est revalidé ici (jamais une option, jamais du shell).
+# ---------------------------------------------------------------------------
+ELEMENT = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 ._+:@()/,-]{0,150}$')
+KB = re.compile(r'^KB\d{5,8}$')
+PS_WU = ('$kb = $env:NEXARC_KB -split ","; $s = New-Object -ComObject Microsoft.Update.Session;'
+         '$r = $s.CreateUpdateSearcher().Search("IsInstalled=0"); $c = New-Object -ComObject Microsoft.Update.UpdateColl;'
+         'foreach ($u in $r.Updates) { foreach ($k in $u.KBArticleIDs) { if ($kb -contains ("KB" + $k)) { $u.AcceptEula(); [void]$c.Add($u) } } };'
+         'if ($c.Count -eq 0) { "Aucune des mises à jour demandées n est encore attendue."; exit 0 };'
+         '$d = $s.CreateUpdateDownloader(); $d.Updates = $c; [void]$d.Download();'
+         '$i = $s.CreateUpdateInstaller(); $i.Updates = $c; $res = $i.Install();'
+         'for ($n = 0; $n -lt $c.Count; $n++) { $c.Item($n).Title + " : " + $res.GetUpdateResult($n).ResultCode };'
+         'if ($res.RebootRequired) { "NEXARC_REDEMARRAGE" }; if ($res.ResultCode -ne 2) { exit 1 }')
+
+
+def kb_de_titre(titre):
+    m = re.search(r'\b(KB\d{5,8})\b', titre or '')
+    return m.group(1) if m else ''
+
+
+def charge_json(payload):
+    try:
+        p = json.loads(payload or '')
+    except ValueError:
+        return None
+    return p if isinstance(p, dict) else None
+
+
+def commandes_correctifs(systeme, apps):
+    """Les commandes à lancer, en listes ; (None, raison) si un nom est refusé."""
+    if not all(isinstance(x, str) and ELEMENT.match(x) for x in systeme + apps):
+        return None, 'nom de mise à jour refusé'
+    cmds = []
+    if IS_WIN:
+        if systeme:
+            if not all(KB.match(x) for x in systeme):
+                return None, 'mise à jour Windows sans numéro KB'
+            cmds.append(('wu', POWERSHELL + [PS_WU], {'NEXARC_KB': ','.join(systeme)}))
+        for a in apps:
+            cmds.append(('app', [winget(), 'upgrade', '-e', '--id', a, '--silent', '--accept-source-agreements', '--accept-package-agreements'], None))
+    elif IS_MAC:
+        for x in systeme:
+            cmds.append(('sys', ['softwareupdate', '-i', x], None))
+        for a in apps:
+            cmds.append(('app', brew() + ['upgrade', a], None))
+    else:
+        tous = [x for x in systeme + apps if PAQUET.match(x)]
+        if len(tous) != len(systeme + apps):
+            return None, 'nom de paquet refusé'
+        if tous:
+            cmds.append(('paquets', gestionnaire_linux()['update'] + tous, None))
+    return cmds, ''
+
+
+def redemarrage_requis(sortie):
+    if 'NEXARC_REDEMARRAGE' in sortie:
+        return True
+    if IS_LINUX:
+        return os.path.exists('/var/run/reboot-required')
+    return IS_MAC and 'restart' in sortie.lower()
+
+
+def correctifs(payload, timeout):
+    p = charge_json(payload)
+    if p is None:
+        return 1, 'charge de correctifs illisible'
+    systeme, apps = p.get('systeme') or [], p.get('apps') or []
+    if not isinstance(systeme, list) or not isinstance(apps, list) or len(systeme) + len(apps) > 120:
+        return 1, 'charge de correctifs illisible'
+    try:
+        cmds, raison = commandes_correctifs(systeme, apps)
+    except Indisponible as e:
+        return 1, str(e)
+    if cmds is None:
+        return 1, raison
+    rc_final, sorties = 0, []
+    delai = max(timeout, 1800)
+    for _, cmd, env in cmds:
+        if IS_LINUX:
+            rc, out = paquets(cmd, delai)
+        else:
+            rc, out = run(cmd, delai, env=dict(os.environ, **env) if env else None)
+        sorties.append(out.strip())
+        rc_final = rc_final or rc
+    sortie = '\n'.join(sorties)
+    if p.get('redemarrage') == 'si-requis' and rc_final == 0 and redemarrage_requis(sortie):
+        plus_tard(60, cmd_alimentation('redemarrer'))
+        sortie += '\nRedémarrage dans une minute (requis par les mises à jour).'
+    return rc_final, sortie[-SORTIE_MAX:]
+
+
+# ---------------------------------------------------------------------------
+# Scripts de la bibliothèque : le texte dans un fichier privé, l'interpréteur
+# fixe de son langage, les paramètres en variables NEXARC_<NOM>.
+# ---------------------------------------------------------------------------
+NOM_PARAM = re.compile(r'^[A-Z][A-Z0-9_]{0,30}$')
+EXTENSIONS = {'powershell': '.ps1', 'cmd': '.cmd', 'bash': '.sh', 'sh': '.sh', 'python': '.py'}
+
+
+def interpreteur(langage, fichier):
+    if langage == 'powershell':
+        ps = 'powershell' if IS_WIN else shutil.which('pwsh')
+        return [ps, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', fichier] if ps else None
+    if langage == 'cmd':
+        return ['cmd.exe', '/c', fichier] if IS_WIN else None
+    if langage == 'bash':
+        b = shutil.which('bash')
+        return [b, fichier] if b else None
+    if langage == 'sh':
+        return None if IS_WIN else ['/bin/sh', fichier]
+    if langage == 'python':
+        return [sys.executable, '-I', fichier]
+    return None
+
+
+def executer_script(payload):
+    p = charge_json(payload)
+    if p is None or p.get('langage') not in EXTENSIONS or not isinstance(p.get('contenu'), str):
+        return 1, 'charge de script illisible'
+    params = p.get('params') or {}
+    if not isinstance(params, dict) or not all(NOM_PARAM.match(k) and isinstance(v, str) and '\0' not in v for k, v in params.items()):
+        return 1, 'paramètres refusés'
+    delai = borne(p.get('delai'), 10, 3600, 300)
+    dossier = tempfile.mkdtemp(prefix='nexarc-')
+    try:
+        os.chmod(dossier, 0o700)
+        fichier = os.path.join(dossier, 'script' + EXTENSIONS[p['langage']])
+        contenu = p['contenu'].replace('\r\n', '\n')
+        if p['langage'] in ('cmd', 'powershell') and IS_WIN:
+            contenu = contenu.replace('\n', '\r\n')
+        with open(fichier, 'w', encoding='utf-8-sig' if p['langage'] == 'powershell' else 'utf-8') as f:
+            f.write(contenu)
+        cmd = interpreteur(p['langage'], fichier)
+        if not cmd:
+            return 1, 'langage %s indisponible sur ce poste' % p['langage']
+        env = dict(os.environ)
+        env.update({'NEXARC_' + k: v for k, v in params.items()})
+        return run(cmd, delai, env=env)
+    finally:
+        shutil.rmtree(dossier, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Gestionnaires à distance : fichiers, processus, services. Une liste fermée
+# d'opérations ; la réponse est du JSON lu par la console.
+# ---------------------------------------------------------------------------
+NOM_SERVICE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 ._@:-]{0,120}$')
+TRANSFERT = re.compile(r'^[A-Za-z0-9_-]{16}$')
+TRANSFERT_MAX = 25 * 1024 * 1024
+ENTREES_MAX = 2000
+
+
+class Refus(Exception):
+    pass
+
+
+def chemin_absolu(c):
+    if not isinstance(c, str) or not c or '\0' in c or len(c) > 1024:
+        raise Refus('chemin invalide')
+    c = os.path.normpath(c)
+    if not os.path.isabs(c):
+        raise Refus('chemin absolu attendu')
+    return c
+
+
+def lister_dossier(chemin):
+    if not chemin:
+        if IS_WIN:
+            return {'chemin': '', 'parent': None, 'entrees': [{'nom': d.mountpoint, 'dossier': True, 'taille': None, 'modif': None}
+                                                               for d in psutil.disk_partitions(all=False)]}
+        chemin = '/'
+    chemin = chemin_absolu(chemin)
+    entrees = []
+    with os.scandir(chemin) as it:
+        for e in it:
+            if len(entrees) >= ENTREES_MAX:
+                break
+            try:
+                st = e.stat(follow_symlinks=False)
+                dossier = e.is_dir(follow_symlinks=False)
+                entrees.append({'nom': e.name, 'dossier': dossier, 'lien': e.is_symlink(), 'taille': None if dossier else st.st_size, 'modif': int(st.st_mtime)})
+            except OSError:
+                entrees.append({'nom': e.name, 'dossier': False, 'taille': None, 'modif': None})
+    entrees.sort(key=lambda x: (not x['dossier'], x['nom'].lower()))
+    parent = os.path.dirname(chemin)
+    return {'chemin': chemin, 'parent': (parent if parent != chemin else ('' if IS_WIN else None)), 'entrees': entrees}
+
+
+def lister_processus():
+    procs = list(psutil.process_iter(['pid', 'name', 'username', 'memory_info']))
+    for pr in procs:
+        try:
+            pr.cpu_percent(None)
+        except (psutil.Error, OSError):
+            pass
+    time.sleep(0.5)
+    l = []
+    for pr in procs:
+        try:
+            i = pr.info
+            l.append({'pid': i['pid'], 'nom': i['name'] or '', 'utilisateur': i.get('username') or '',
+                      'cpu': round(pr.cpu_percent(None), 1), 'mem_mo': round((i['memory_info'].rss if i.get('memory_info') else 0) / 1048576, 1)})
+        except (psutil.Error, OSError):
+            continue
+    l.sort(key=lambda x: (-x['cpu'], -x['mem_mo']))
+    return {'processus': l[:400], 'total': len(l)}
+
+
+def tuer(pid):
+    if not isinstance(pid, int) or pid <= 1 or pid == os.getpid():
+        raise Refus('processus refusé')
+    pr = psutil.Process(pid)
+    nom = pr.name()
+    pr.terminate()
+    try:
+        pr.wait(5)
+    except psutil.TimeoutExpired:
+        pr.kill()
+    return {'ok': True, 'message': 'processus %s (%d) arrêté' % (nom, pid)}
+
+
+def analyser_systemctl(sortie):
+    l = []
+    for ligne in sortie.splitlines():
+        p = ligne.split(None, 4)
+        if len(p) >= 4 and p[0].endswith('.service'):
+            l.append({'nom': p[0][:-8], 'affichage': p[4] if len(p) > 4 else '', 'etat': 'running' if p[3] == 'running' else p[3], 'demarrage': p[2]})
+    return l
+
+
+def analyser_launchctl(sortie):
+    l = []
+    for ligne in sortie.splitlines()[1:]:
+        p = ligne.split('\t')
+        if len(p) == 3:
+            l.append({'nom': p[2], 'affichage': '', 'etat': 'running' if p[0] != '-' else 'stopped', 'demarrage': ''})
+    return l
+
+
+def lister_services():
+    if IS_WIN:
+        l = []
+        for sv in psutil.win_service_iter():
+            try:
+                d = sv.as_dict()
+                l.append({'nom': d['name'], 'affichage': d.get('display_name') or '', 'etat': d.get('status') or '', 'demarrage': d.get('start_type') or ''})
+            except (psutil.Error, OSError):
+                continue
+    elif IS_MAC:
+        l = analyser_launchctl(run(['launchctl', 'list'], 20)[1])
+    else:
+        l = analyser_systemctl(run(['systemctl', 'list-units', '--type=service', '--all', '--no-legend', '--plain', '--no-pager'], 20, env=ENV_C)[1])
+    l.sort(key=lambda x: (x['etat'] != 'running', x['nom'].lower()))
+    return {'services': l[:1000], 'total': len(l)}
+
+
+def cmd_service(op, nom):
+    if not isinstance(nom, str) or not NOM_SERVICE.match(nom):
+        raise Refus('nom de service refusé')
+    if IS_WIN:
+        verbe = {'demarrer': 'Start-Service', 'arreter': 'Stop-Service -Force', 'redemarrer': 'Restart-Service -Force'}[op]
+        script = '%s -Name $env:NEXARC_SERVICE -ErrorAction Stop; (Get-Service -Name $env:NEXARC_SERVICE).Status' % verbe
+        return POWERSHELL + [script], dict(os.environ, NEXARC_SERVICE=nom)
+    if IS_MAC:
+        if op == 'redemarrer':
+            return ['launchctl', 'kickstart', '-k', 'system/' + nom], None
+        return ['launchctl', 'start' if op == 'demarrer' else 'stop', nom], None
+    return ['systemctl', {'demarrer': 'start', 'arreter': 'stop', 'redemarrer': 'restart'}[op], '--', nom], None
+
+
+def envoyer_fichier(ctx, chemin, transfert):
+    chemin = chemin_absolu(chemin)
+    if not os.path.isfile(chemin):
+        raise Refus('pas un fichier')
+    if os.path.getsize(chemin) > TRANSFERT_MAX:
+        raise Refus('fichier de plus de 25 Mo')
+    with open(chemin, 'rb') as f:
+        donnees = f.read(TRANSFERT_MAX + 1)
+    h = dict(ctx['headers'], **{'Content-Type': 'application/octet-stream'})
+    r = ctx['sess'].post('%s/api/agent/transferts/%s' % (ctx['base'], transfert), data=donnees, headers=h, timeout=120)
+    if r.status_code != 200:
+        raise Refus('la console a refusé le fichier (%s)' % r.status_code)
+    return {'ok': True, 'message': '%s envoyé (%d octets)' % (os.path.basename(chemin), len(donnees))}
+
+
+def recevoir_fichier(ctx, chemin, transfert):
+    chemin = chemin_absolu(chemin)
+    if os.path.isdir(chemin):
+        raise Refus('un dossier porte ce nom')
+    r = ctx['sess'].get('%s/api/agent/transferts/%s' % (ctx['base'], transfert), headers=ctx['headers'], timeout=120, stream=True)
+    if r.status_code != 200:
+        raise Refus('fichier introuvable à la console (%s)' % r.status_code)
+    tmp = chemin + '.nexarc-part'
+    n = 0
+    with open(tmp, 'wb') as f:
+        for morceau in r.iter_content(65536):
+            n += len(morceau)
+            if n > TRANSFERT_MAX:
+                f.close()
+                os.remove(tmp)
+                raise Refus('fichier trop gros')
+            f.write(morceau)
+    os.replace(tmp, chemin)
+    return {'ok': True, 'message': '%s déposé (%d octets)' % (chemin, n)}
+
+
+def gestion(payload, ctx=None):
+    p = charge_json(payload)
+    if p is None:
+        return 1, 'charge illisible'
+    objet, op = p.get('objet'), p.get('op')
+    try:
+        if objet == 'fichiers':
+            if op == 'lister':
+                r = lister_dossier(p.get('chemin') or '')
+            elif op == 'dossier':
+                os.makedirs(chemin_absolu(p.get('chemin')))
+                r = {'ok': True, 'message': 'dossier créé'}
+            elif op == 'supprimer':
+                c = chemin_absolu(p.get('chemin'))
+                if os.path.isdir(c) and not os.path.islink(c):
+                    os.rmdir(c)   # un dossier vide seulement : jamais d'effacement récursif à distance
+                else:
+                    os.remove(c)
+                r = {'ok': True, 'message': '%s supprimé' % c}
+            elif op in ('telecharger', 'deposer'):
+                if not ctx or 'sess' not in ctx:
+                    return 1, 'transfert impossible hors du service'
+                t = p.get('transfert')
+                if not isinstance(t, str) or not TRANSFERT.match(t):
+                    raise Refus('transfert invalide')
+                r = envoyer_fichier(ctx, p.get('chemin'), t) if op == 'telecharger' else recevoir_fichier(ctx, p.get('chemin'), t)
+            else:
+                raise Refus('opération inconnue')
+        elif objet == 'processus':
+            if op == 'lister':
+                r = lister_processus()
+            elif op == 'tuer':
+                r = tuer(p.get('pid'))
+            else:
+                raise Refus('opération inconnue')
+        elif objet == 'services':
+            if op == 'lister':
+                r = lister_services()
+            elif op in ('demarrer', 'arreter', 'redemarrer'):
+                cmd, env = cmd_service(op, p.get('nom'))
+                rc, out = run(cmd, 60, env=env)
+                if rc != 0:
+                    return rc, out
+                r = {'ok': True, 'message': out.strip()[-500:] or 'fait'}
+            else:
+                raise Refus('opération inconnue')
+        else:
+            raise Refus('objet inconnu')
+    except Refus as e:
+        return 1, str(e)
+    except psutil.NoSuchProcess:
+        return 1, 'processus introuvable'
+    except (psutil.Error, OSError) as e:
+        return 1, str(e)
+    except requests.RequestException as e:
+        return 1, 'console injoignable : %s' % e
+    sortie = json.dumps(r, ensure_ascii=False)
+    while len(sortie) > SORTIE_MAX and isinstance(r, dict):
+        cle = next((k for k in ('entrees', 'processus', 'services') if k in r and r[k]), None)
+        if not cle:
+            break
+        r[cle] = r[cle][:len(r[cle]) * 2 // 3]
+        r['tronque'] = True
+        sortie = json.dumps(r, ensure_ascii=False)
+    return 0, sortie
+
+
+# ---------------------------------------------------------------------------
+# Moniteurs : envoyés par la console avec la relève, évalués à chaque remontée.
+# Le journal d'événements est lu au plus toutes les cinq minutes.
+# ---------------------------------------------------------------------------
+_JOURNAL_CACHE = {}
+NIVEAUX_WIN = {'critique': '1', 'erreur': '1,2', 'avertissement': '1,2,3'}
+NIVEAUX_LIN = {'critique': 'crit', 'erreur': 'err', 'avertissement': 'warning'}
+PS_JOURNAL = ('$f = @{ LogName = $env:NX_LOG; Level = [int[]]($env:NX_LEVEL -split ","); StartTime = (Get-Date).AddMinutes(-[int]$env:NX_MIN) };'
+              'if ($env:NX_IDS) { $f.Id = [int[]]($env:NX_IDS -split ",") }; if ($env:NX_SRC) { $f.ProviderName = $env:NX_SRC };'
+              '@(Get-WinEvent -FilterHashtable $f -ErrorAction SilentlyContinue).Count')
+
+
+def etat_service(nom):
+    if IS_WIN:
+        try:
+            st = psutil.win_service_get(nom).status()
+        except (psutil.Error, OSError):
+            return False, 'introuvable'
+        return st == 'running', st
+    if IS_MAC:
+        for sv in analyser_launchctl(run(['launchctl', 'list'], 20)[1]):
+            if sv['nom'] == nom:
+                return sv['etat'] == 'running', sv['etat']
+        return False, 'introuvable'
+    rc, out = run(['systemctl', 'is-active', '--', nom], 10, env=ENV_C)
+    st = out.strip() or 'inconnu'
+    return st == 'active', st
+
+
+def processus_present(nom):
+    cible = nom.lower()
+    for pr in psutil.process_iter(['name']):
+        n = (pr.info.get('name') or '').lower()
+        if n == cible or (n.endswith('.exe') and n[:-4] == cible):
+            return True
+    return False
+
+
+def compter_journal(prm):
+    minutes = borne(prm.get('minutes'), 5, 1440, 60)
+    if IS_WIN:
+        if prm.get('journal') == 'syslog':
+            return None
+        env = dict(os.environ, NX_LOG=prm['journal'], NX_LEVEL=NIVEAUX_WIN.get(prm.get('niveau'), '1,2'), NX_MIN=str(minutes),
+                   NX_IDS=prm.get('ids') or '', NX_SRC=prm.get('source') or '')
+        rc, out = run(POWERSHELL + [PS_JOURNAL], 60, env=env)
+        return int(out.strip()) if rc == 0 and out.strip().isdigit() else None
+    if IS_LINUX and shutil.which('journalctl'):
+        cmd = ['journalctl', '-q', '--no-pager', '-o', 'cat', '--since', '-%dmin' % minutes, '-p', NIVEAUX_LIN.get(prm.get('niveau'), 'err')]
+        if prm.get('source') and NOM_SERVICE.match(prm['source']):
+            cmd += ['-t', prm['source']]
+        rc, out = run(cmd, 60, env=ENV_C)
+        return len([x for x in out.splitlines() if x.strip()]) if rc == 0 else None
+    return None
+
+
+def evaluer_moniteur(m, maintenant=None):
+    prm = m.get('params') or {}
+    t = m.get('type')
+    if t == 'service' and NOM_SERVICE.match(prm.get('nom') or ''):
+        ok, v = etat_service(prm['nom'])
+        return ok, v
+    if t == 'processus' and NOM_SERVICE.match(prm.get('nom') or ''):
+        present = processus_present(prm['nom'])
+        return present != bool(prm.get('absent')), 'présent' if present else 'absent'
+    if t == 'volume':
+        try:
+            pct = int(psutil.disk_usage(prm.get('chemin') or '/').percent)
+        except (OSError, TypeError, ValueError):
+            return None
+        return pct < borne(prm.get('max'), 1, 100, 90), '%d %%' % pct
+    if t == 'journal':
+        maintenant = maintenant or time.time()
+        cle = json.dumps(prm, sort_keys=True)
+        vu = _JOURNAL_CACHE.get(cle)
+        if not vu or maintenant - vu[0] > 300:
+            vu = (maintenant, compter_journal(prm))
+            _JOURNAL_CACHE[cle] = vu
+        if vu[1] is None:
+            return None
+        return vu[1] < borne(prm.get('seuil'), 1, 10000, 1), str(vu[1])
+    return None
+
+
+def evaluer_moniteurs(liste):
+    resultats = []
+    for m in liste[:100]:
+        try:
+            r = evaluer_moniteur(m)
+        except Exception as e:  # noqa: BLE001 — un moniteur en panne ne tait pas les autres
+            journal('[nexarc-agent] moniteur %s : %s' % (m.get('id'), e))
+            r = None
+        if r is not None and isinstance(m.get('id'), str):
+            resultats.append({'id': m['id'], 'ok': bool(r[0]), 'valeur': str(r[1])[:200]})
+    return resultats
 
 
 def wol_send(payload):
@@ -1805,10 +2682,12 @@ def poll_jobs(sess, base, headers, timeout, ctx=None):
     if ctx is None:
         ctx = {}
     ctx.update(sess=sess, base=base, headers=headers)
+    if isinstance(lot.get('moniteurs'), list):
+        ctx['moniteurs'] = [m for m in lot['moniteurs'][:100] if isinstance(m, dict)]
     for job in lot.get('jobs', []):
         journal('[nexarc-agent] tâche %s %s' % (job.get('id'), job.get('kind')))
         rc, out = run_job(job, job_timeout, ctx)
-        if job.get('kind') in ('install', 'uninstall', 'inventory', 'update'):
+        if job.get('kind') in ('install', 'uninstall', 'inventory', 'update', 'correctifs'):
             inventaire_a_refaire = True
         try:
             sess.post('%s/api/agent/jobs/%s/result' % (base, job['id']), json={'output': out[-SORTIE_MAX:], 'rc': rc}, headers=headers, timeout=15)
@@ -2002,6 +2881,8 @@ def boucle(cfg, a):
                     payload['updates'] = collect_updates()
                 cycle = 0
             cycle += 1
+            if ctx.get('moniteurs'):
+                payload['moniteurs'] = evaluer_moniteurs(ctx['moniteurs'])
             r = sess.post(base + '/api/ingest', json=payload, headers=headers, timeout=30)
             if r.status_code == 200:
                 if etat != 200:

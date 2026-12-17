@@ -73,6 +73,13 @@ export function ouvrirBase(dossier) {
       status TEXT NOT NULL DEFAULT 'attente', output TEXT, rc INTEGER,
       cree REAL NOT NULL, debut REAL, fin REAL, auteur TEXT, auteur_compte TEXT);
     CREATE INDEX IF NOT EXISTS taches_auteur ON taches(auteur_compte);
+
+    -- Changements de matériel constatés d'un inventaire à l'autre.
+    CREATE TABLE IF NOT EXISTS materiel_hist(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      machine_id INTEGER NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+      type TEXT NOT NULL, texte TEXT NOT NULL, at REAL NOT NULL);
+    CREATE INDEX IF NOT EXISTS materiel_hist_machine ON materiel_hist(machine_id, at);
     CREATE UNIQUE INDEX IF NOT EXISTS taches_ref ON taches(ref);
     CREATE INDEX IF NOT EXISTS taches_machine ON taches(machine_id, status);
 
@@ -101,7 +108,70 @@ export function ouvrirBase(dossier) {
     CREATE TABLE IF NOT EXISTS parcs(
       id INTEGER PRIMARY KEY AUTOINCREMENT, ref TEXT NOT NULL UNIQUE,
       nom TEXT NOT NULL UNIQUE COLLATE NOCASE, cree REAL NOT NULL);
+
+    -- Politiques de correctifs : quoi (catégories), où (cible), quand (fenêtre),
+    -- dans quel ordre (anneau), avec quelle approbation.
+    CREATE TABLE IF NOT EXISTS politiques_maj(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, ref TEXT NOT NULL UNIQUE, nom TEXT NOT NULL,
+      cible TEXT NOT NULL DEFAULT 'tous', cible_val TEXT NOT NULL DEFAULT '',
+      anneau INTEGER NOT NULL DEFAULT 1, categories TEXT NOT NULL DEFAULT 'securite',
+      approbation TEXT NOT NULL DEFAULT 'securite', delai_jours INTEGER NOT NULL DEFAULT 0,
+      jours INTEGER NOT NULL DEFAULT 127, heure INTEGER NOT NULL DEFAULT 2, duree_h INTEGER NOT NULL DEFAULT 4,
+      redemarrage TEXT NOT NULL DEFAULT 'jamais', actif INTEGER NOT NULL DEFAULT 1,
+      dernier_passage REAL, dernier_statut TEXT, cree REAL NOT NULL);
+    -- Chaque mise à jour vue sur le parc, et la décision prise à son sujet.
+    CREATE TABLE IF NOT EXISTS maj_connues(
+      cle TEXT PRIMARY KEY, nom TEXT NOT NULL, kind TEXT NOT NULL, ident TEXT NOT NULL,
+      securite INTEGER NOT NULL DEFAULT 0, premier_vu REAL NOT NULL,
+      statut TEXT NOT NULL DEFAULT 'attente' CHECK(statut IN ('attente', 'approuvee', 'refusee')),
+      decide_par TEXT, decide REAL);
+    -- Ce qu'une politique a envoyé à un poste, rattaché à la tâche qui le porte.
+    CREATE TABLE IF NOT EXISTS maj_essais(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      machine_id INTEGER NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+      cle TEXT NOT NULL, politique_id INTEGER REFERENCES politiques_maj(id) ON DELETE SET NULL,
+      anneau INTEGER NOT NULL DEFAULT 1, tache_ref TEXT NOT NULL, at REAL NOT NULL);
+    CREATE INDEX IF NOT EXISTS maj_essais_cle ON maj_essais(cle, machine_id);
+
+    -- Bibliothèque de scripts. Les paramètres passent en variables
+    -- d'environnement, jamais recopiés dans le texte du script.
+    CREATE TABLE IF NOT EXISTS scripts(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, ref TEXT NOT NULL UNIQUE, nom TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '', langage TEXT NOT NULL, contenu TEXT NOT NULL,
+      parametres TEXT NOT NULL DEFAULT '[]', delai_s INTEGER NOT NULL DEFAULT 300,
+      auteur TEXT, cree REAL NOT NULL, maj REAL NOT NULL);
+    -- Un lancement d'un script sur plusieurs postes : ses tâches portent son lot.
+    CREATE TABLE IF NOT EXISTS lancements(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, ref TEXT NOT NULL UNIQUE,
+      script_id INTEGER REFERENCES scripts(id) ON DELETE SET NULL, nom TEXT NOT NULL,
+      auteur TEXT, postes INTEGER NOT NULL DEFAULT 0, cree REAL NOT NULL);
+
+    -- Supervision fine : services, processus, journaux, seuils.
+    CREATE TABLE IF NOT EXISTS moniteurs(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, ref TEXT NOT NULL UNIQUE, nom TEXT NOT NULL,
+      type TEXT NOT NULL, cible TEXT NOT NULL DEFAULT 'tous', cible_val TEXT NOT NULL DEFAULT '',
+      params TEXT NOT NULL DEFAULT '{}', sev TEXT NOT NULL DEFAULT 'warn',
+      actif INTEGER NOT NULL DEFAULT 1, cree REAL NOT NULL);
+    CREATE TABLE IF NOT EXISTS moniteur_etats(
+      moniteur_id INTEGER NOT NULL REFERENCES moniteurs(id) ON DELETE CASCADE,
+      machine_id INTEGER NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+      ok INTEGER NOT NULL, valeur TEXT NOT NULL DEFAULT '', depuis REAL, at REAL NOT NULL,
+      PRIMARY KEY(moniteur_id, machine_id));
+
+    -- Fichiers en transit entre l'interface et un agent (gestionnaire de fichiers).
+    CREATE TABLE IF NOT EXISTS transferts(
+      ref TEXT PRIMARY KEY, machine_id INTEGER NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+      sens TEXT NOT NULL CHECK(sens IN ('vers-poste', 'depuis-poste')), nom TEXT NOT NULL,
+      taille INTEGER NOT NULL DEFAULT 0, tache_ref TEXT, compte TEXT, expire REAL NOT NULL);
+
+    -- Isolation par client : un compte limité à certains parcs. Sans ligne,
+    -- le compte voit tout le parc (comportement d'avant).
+    CREATE TABLE IF NOT EXISTS acces_parcs(
+      compte TEXT NOT NULL, parc_id INTEGER NOT NULL REFERENCES parcs(id) ON DELETE CASCADE,
+      PRIMARY KEY(compte, parc_id));
   `);
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('taches') WHERE name = 'lot'").get()) db.exec('ALTER TABLE taches ADD COLUMN lot TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS taches_lot ON taches(lot)');
   // Les sites déjà portés par des postes deviennent des parcs ; une base neuve
   // en reçoit un, celui où l'inscription range un poste par défaut.
   const ajouter = db.prepare('INSERT OR IGNORE INTO parcs(ref, nom, cree) VALUES(?,?,?)');
@@ -223,13 +293,37 @@ export class Parc {
   postesDuParc(nom) { return this.db.prepare('SELECT COUNT(*) n FROM machines WHERE site = ? COLLATE NOCASE').get(nom).n; }
 
   // Résumé léger pour les sondes du Hub : des comptes, jamais l'état complet.
-  resume() {
-    const machines = this.db.prepare("SELECT COUNT(*) n FROM machines WHERE source = 'agent'").get().n;
+  resume(visibles = null) {
     const now = secondes();
-    const enLigne = this.db.prepare("SELECT COUNT(*) n FROM machines WHERE source = 'agent' AND last_report > ?").get(now - this.horsLigneApres).n;
-    const alertes = this.db.prepare("SELECT COUNT(*) n FROM alertes WHERE etat = 'ouverte'").get().n;
-    const enAttente = this.db.prepare("SELECT COUNT(*) n FROM taches WHERE status = 'attente'").get().n;
+    const ok = id => !visibles || visibles.has(id);
+    const agents = this.db.prepare("SELECT id, last_report FROM machines WHERE source = 'agent'").all().filter(m => ok(m.id));
+    const machines = agents.length;
+    const enLigne = agents.filter(m => m.last_report > now - this.horsLigneApres).length;
+    const alertes = this.db.prepare("SELECT machine_id FROM alertes WHERE etat = 'ouverte'").all().filter(a => ok(a.machine_id)).length;
+    const enAttente = this.db.prepare("SELECT machine_id FROM taches WHERE status = 'attente'").all().filter(t => ok(t.machine_id)).length;
     return { machines, en_ligne: enLigne, hors_ligne: machines - enLigne, alertes, taches_en_attente: enAttente };
+  }
+
+  // Tendances du tableau de bord, jour par jour (UTC) sur les derniers jours :
+  // alertes ouvertes et résolues, tâches exécutées et en échec. Des comptes,
+  // rien d'autre : ni texte d'alerte, ni sortie de tâche.
+  tendances(jours = 21, visibles = null) {
+    const n = Math.max(1, Math.min(90, Math.trunc(jours) || 21));
+    const jour = 86400, debut = (Math.floor(secondes() / jour) - (n - 1)) * jour;
+    const vide = () => Array(n).fill(0);
+    const serie = (sql, ...args) => {
+      const t = vide();
+      for (const r of this.db.prepare(sql).all(debut, ...args)) { if (visibles && !visibles.has(r.m)) continue; const i = Math.floor((r.t - debut) / jour); if (i >= 0 && i < n) t[i] += r.c; }
+      return t;
+    };
+    const parJour = col => `SELECT CAST(${col} / 86400 AS INTEGER) * 86400 t, machine_id m, COUNT(*) c FROM %T WHERE ${col} >= ? %W GROUP BY 1, 2`;
+    const q = (col, table, where = '') => parJour(col).replace('%T', table).replace('%W', where);
+    return {
+      debut, jours: n,
+      alertes: { ouvertes: serie(q('cree', 'alertes')), resolues: serie(q('resolue', 'alertes', "AND etat = 'resolue'")) },
+      taches: { faites: serie(q('fin', 'taches', "AND status = 'fait'")), echecs: serie(q('fin', 'taches', "AND status = 'echec'")) },
+      attente: this.db.prepare("SELECT machine_id FROM taches WHERE status = 'attente'").all().filter(t => !visibles || visibles.has(t.machine_id)).length,
+    };
   }
 
   // Correctifs et vulnérabilités dérivés de ce que les agents rapportent
@@ -424,6 +518,7 @@ export class Parc {
   oublier(compteId) {
     this.db.prepare("UPDATE taches SET auteur = 'compte supprimé', auteur_compte = NULL WHERE auteur_compte = ?").run(compteId);
     this.db.prepare("UPDATE alertes SET acquitte_par = 'compte supprimé', acquitte_compte = NULL WHERE acquitte_compte = ?").run(compteId);
+    this.db.prepare('DELETE FROM acces_parcs WHERE compte = ?').run(compteId);
   }
 }
 

@@ -182,20 +182,27 @@ test('autorisation : chaque route balayée sans session, en lecture seule et en 
   }
   assert.deepEqual(sansRole, [], 'chaque route non publique déclare son rôle');
   assert.deepEqual(ecarts, []);
-  assert.equal(balayees, 40, 'routes non publiques balayées');
+  assert.equal(balayees, 71, 'routes non publiques balayées');
   // Les seules routes sans session : la sonde de santé, et ce qu'un agent
   // appelle avec son code d'inscription ou son jeton (vérifiés dans la route).
   const publiques = s.api.routeur.routes.filter(r => r.options?.public).map(r => `${r.methode} ${cheminDe(r)}`).sort();
-  assert.deepEqual(publiques, ['GET /api/agent/code', 'GET /api/enroll/agent.py', 'GET /api/enroll/installateur', 'GET /api/enroll/requirements.txt', 'GET /api/enroll/script', 'GET /api/health',
-    'POST /api/agent/jobs', 'POST /api/agent/jobs/AAAAAAAAAAAAAAAA/result', 'POST /api/enroll/config', 'POST /api/ingest']);
+  assert.deepEqual(publiques, ['GET /api/agent/code', 'GET /api/agent/transferts/AAAAAAAAAAAAAAAA', 'GET /api/enroll/agent.py', 'GET /api/enroll/installateur', 'GET /api/enroll/requirements.txt', 'GET /api/enroll/script', 'GET /api/health',
+    'POST /api/agent/jobs', 'POST /api/agent/jobs/AAAAAAAAAAAAAAAA/result', 'POST /api/agent/transferts/AAAAAAAAAAAAAAAA', 'POST /api/enroll/config', 'POST /api/ingest']);
   // Aucun GET ne change l'état : tirer un code, l'échanger et relever ses tâches sont des POST.
   for (const chemin of ['/api/enroll/info', '/api/enroll/config', '/api/agent/jobs']) assert.equal((await membre.get(chemin)).status, 405, `GET ${chemin}`);
   // La politique écrite ici plutôt que relue dans le routeur : une route
   // d'administration relâchée par erreur fait échouer cet essai.
   const admin = s.api.routeur.routes.filter(r => r.options?.role === 'admin').map(r => `${r.methode} ${cheminDe(r)}`).sort();
-  assert.deepEqual(admin, ['DELETE /api/automations/AAAAAAAAAAAAAAAA', 'DELETE /api/machines/AAAAAAAAAAAAAAAA', 'DELETE /api/parcs/AAAAAAAAAAAAAAAA', 'GET /api/machines/AAAAAAAAAAAAAAAA/pin', 'PATCH /api/parcs/AAAAAAAAAAAAAAAA', 'POST /api/agents/maj', 'POST /api/hosts',
-    'POST /api/machines/AAAAAAAAAAAAAAAA/agent-maj', 'POST /api/machines/AAAAAAAAAAAAAAAA/pin', 'POST /api/machines/AAAAAAAAAAAAAAAA/prise-en-main', 'POST /api/machines/AAAAAAAAAAAAAAAA/systeme',
-    'PUT /api/machines/AAAAAAAAAAAAAAAA/consoles', 'PUT /api/machines/AAAAAAAAAAAAAAAA/mesh-node', 'PUT /api/machines/AAAAAAAAAAAAAAAA/redfish']);
+  assert.deepEqual(admin, [
+    'DELETE /api/automations/AAAAAAAAAAAAAAAA', 'DELETE /api/correctifs/politiques/AAAAAAAAAAAAAAAA', 'DELETE /api/machines/AAAAAAAAAAAAAAAA',
+    'DELETE /api/moniteurs/AAAAAAAAAAAAAAAA', 'DELETE /api/parcs/AAAAAAAAAAAAAAAA', 'DELETE /api/scripts/AAAAAAAAAAAAAAAA', 'GET /api/acces', 'GET /api/lancements',
+    'GET /api/lancements/AAAAAAAAAAAAAAAA', 'GET /api/machines/AAAAAAAAAAAAAAAA/pin', 'GET /api/scripts/AAAAAAAAAAAAAAAA', 'GET /api/transferts/AAAAAAAAAAAAAAAA',
+    'PATCH /api/parcs/AAAAAAAAAAAAAAAA', 'POST /api/acces', 'POST /api/agents/maj', 'POST /api/correctifs/decision', 'POST /api/correctifs/politiques',
+    'POST /api/correctifs/politiques/AAAAAAAAAAAAAAAA/actif', 'POST /api/hosts', 'POST /api/machines/AAAAAAAAAAAAAAAA/agent-maj', 'POST /api/machines/AAAAAAAAAAAAAAAA/fichiers',
+    'POST /api/machines/AAAAAAAAAAAAAAAA/pin', 'POST /api/machines/AAAAAAAAAAAAAAAA/prise-en-main', 'POST /api/machines/AAAAAAAAAAAAAAAA/systeme', 'POST /api/moniteurs',
+    'POST /api/moniteurs/AAAAAAAAAAAAAAAA/actif', 'POST /api/scripts', 'POST /api/scripts/AAAAAAAAAAAAAAAA/lancer', 'PUT /api/correctifs/politiques/AAAAAAAAAAAAAAAA',
+    'PUT /api/machines/AAAAAAAAAAAAAAAA/consoles', 'PUT /api/machines/AAAAAAAAAAAAAAAA/mesh-node', 'PUT /api/machines/AAAAAAAAAAAAAAAA/redfish', 'PUT /api/moniteurs/AAAAAAAAAAAAAAAA',
+    'PUT /api/scripts/AAAAAAAAAAAAAAAA']);
   // Aucune console n'est plus servie sous l'origine de NEXARC.
   assert.equal((await membre.get('/console/AAAAAAAAAAAAAAAA/0/')).status, 404);
   // Paramètres : une référence mal formée ne désigne rien ; un paramètre de
@@ -249,6 +256,22 @@ test('agent : code d\'inscription à usage unique, remontée, relève et résult
   const role = () => s.parc.db.prepare("SELECT role FROM machines WHERE host = 'poste-un'").get().role;
   assert.equal((await membre.req('POST', '/api/ingest', { hostname: 'poste-un', oskind: 'lin', role: 'relais', cpu: 1, ram: 1, disk: 1 }, { entetes: { 'x-agent-token': jeton }, origine: null })).status, 200);
   assert.equal(role(), 'poste');
+});
+
+test('tendances : alertes ouvertes et résolues, tâches faites et en échec, comptées par jour sur la période demandée', async () => {
+  const r = await lecteur.get('/api/tendances?jours=7');
+  assert.equal(r.status, 200);
+  const d = r.json;
+  assert.equal(d.jours, 7);
+  for (const serie of [d.alertes.ouvertes, d.alertes.resolues, d.taches.faites, d.taches.echecs]) { assert.equal(serie.length, 7); assert.ok(serie.every(n => Number.isInteger(n) && n >= 0)); }
+  const avant = d.taches.faites[6];
+  const mref = refMachineParHote('poste-un');
+  const t = (await membre.post(`/api/machines/${mref}/jobs`, { kind: 'inventory' })).json.id;
+  s.parc.db.prepare("UPDATE taches SET status = 'fait', fin = ? WHERE ref = ?").run(Math.floor(Date.now() / 1000), t);
+  assert.equal((await lecteur.get('/api/tendances?jours=7')).json.taches.faites[6], avant + 1, 'la tâche finie aujourd\'hui compte pour le dernier jour');
+  assert.equal((await lecteur.get('/api/tendances')).json.jours, 21, 'vingt et un jours par défaut');
+  for (const q of ['0', '91', 'deux']) assert.equal((await lecteur.get(`/api/tendances?jours=${q}`)).status, 400, q);
+  assert.equal((await s.client().get('/api/tendances')).status, 401);
 });
 
 // La ligne de commande d'administration, lancée comme dans le conteneur, sur
@@ -492,6 +515,27 @@ test('réveil réseau : paquet magique bien formé et capturé ; sans relais en 
   const idRelais = s.parc.idDe(refMachineParHote('relais-a'));
   assert.deepEqual({ ...s.parc.db.prepare("SELECT kind, payload FROM taches WHERE machine_id = ? AND kind = 'wol'").get(idRelais) }, { kind: 'wol', payload: '01:23:45:67:89:ab|198.51.100.255' });
   assert.equal(s.parc.db.prepare("SELECT COUNT(*) n FROM socle_journal WHERE action = 'reveil' AND objet = 'poste-a-reveiller'").get().n, 1, 'réveil journalisé');
+});
+
+test('matériel détaillé : un changement de pièce est historisé, ouvre l\'alerte, et la santé des disques en ouvre une autre', async () => {
+  const en = await enroler(membre, { hostname: 'poste-materiel' });
+  const inv = barrettes => ({ cpu_model: 'Intel Core i5-12500', bios: { version: '1.2.0' }, memory: barrettes,
+    physical_disks: [{ model: 'PC SN740', serial: 'S1', size_gb: 512, health: barrettes.length > 1 ? 'Warning' : 'Healthy' }], secure_boot: null, tpm: { present: true, version: '2.0' } });
+  const envoyer = inventory => membre.req('POST', '/api/ingest', { hostname: 'poste-materiel', ip: '198.51.100.30', oskind: 'win', cpu: 1, ram: 1, disk: 1, inventory }, { entetes: { 'x-agent-token': en.jeton }, origine: null });
+  const un = [{ slot: 'DIMM A1', size_gb: 16, serial: 'AAAA' }];
+  assert.equal((await envoyer(inv(un))).status, 200);
+  assert.equal((await envoyer(inv(un))).status, 200);
+  const ref = refMachineParHote('poste-materiel');
+  assert.deepEqual((await lecteur.get(`/api/machines/${ref}/materiel`)).json.historique, [], 'rien de changé');
+  assert.equal((await envoyer(inv([...un, { slot: 'DIMM A2', size_gb: 16, serial: 'BBBB' }]))).status, 200);
+  const h = (await lecteur.get(`/api/machines/${ref}/materiel`)).json.historique;
+  assert.deepEqual(h.map(x => x.texte), ['Barrette mémoire ajoutée : DIMM A2 16 Go']);
+  const ouvertes = s.parc.db.prepare("SELECT regle, sev, txt FROM alertes a JOIN machines m ON m.id = a.machine_id WHERE m.host = 'poste-materiel' AND etat = 'ouverte' ORDER BY regle").all();
+  assert.deepEqual(ouvertes.map(a => [a.regle, a.sev]), [['materiel', 'info'], ['sante-disque', 'crit']]);
+  assert.equal(ouvertes[0].txt, 'Barrette mémoire ajoutée : DIMM A2 16 Go.');
+  // Disque redevenu sain : l'alerte de santé se résout seule.
+  assert.equal((await envoyer({ ...inv([...un, { slot: 'DIMM A2', size_gb: 16, serial: 'BBBB' }]), physical_disks: [{ model: 'PC SN740', serial: 'S1', size_gb: 512, health: 'Healthy' }] })).status, 200);
+  assert.equal(s.parc.db.prepare("SELECT COUNT(*) n FROM alertes a JOIN machines m ON m.id = a.machine_id WHERE m.host = 'poste-materiel' AND regle = 'sante-disque' AND etat = 'ouverte'").get().n, 0);
 });
 
 test('parcs : créés par un membre, inscription rangée dans le parc choisi, renommés et supprimés vides par un administrateur', async () => {
@@ -1569,4 +1613,186 @@ test('gestes du bot Telegram : carte de gestion (Redfish) si elle est configuré
     const journal = s.db.prepare("SELECT acteur FROM socle_journal WHERE action = 'alimentation' ORDER BY n DESC LIMIT 1").get();
     assert.equal(journal?.acteur, 'telegram:1');
   } finally { await carte.fermer(); }
+});
+
+// ── Parité RMM ───────────────────────────────────────────────────────────────
+const agentReq = (jeton, methode, chemin, corps, extra = {}) => membre.req(methode, chemin, corps, { entetes: { 'x-agent-token': jeton }, origine: null, ...extra });
+
+test('correctifs : fenêtre de maintenance, y compris à cheval sur minuit', async () => {
+  const { dansFenetre, decrire, chargeCorrectifs } = await import('../src/correctifs.js');
+  const p = { jours: 1 << 2, heure: 22, duree_h: 4 };   // mardi 22 h → mercredi 2 h
+  assert.equal(dansFenetre(p, new Date(2026, 11, 15, 23)), true, 'mardi 23 h');
+  assert.equal(dansFenetre(p, new Date(2026, 11, 16, 1)), true, 'mercredi 1 h, suite de la veille');
+  assert.equal(dansFenetre(p, new Date(2026, 11, 16, 3)), false);
+  assert.equal(dansFenetre(p, new Date(2026, 11, 15, 21)), false);
+  assert.equal(dansFenetre({ jours: 127, heure: 2, duree_h: 24 }, new Date(2026, 11, 16, 15)), true);
+  assert.equal(decrire({ name: 'Cumulative', kind: 'Système' }, 'win'), null, 'une mise à jour Windows sans KB ne s\'installe pas par son nom');
+  assert.equal(decrire({ name: 'x', id: '--force', kind: 'Application' }, 'lin'), null, 'jamais une option');
+  assert.equal(decrire({ name: 'Firefox', id: 'Mozilla.Firefox', kind: 'Application' }, 'win').cle, 'win:app:Mozilla.Firefox');
+  assert.match(chargeCorrectifs('{"systeme":["openssl; rm -rf /"]}'), /invalide/);
+  assert.equal(chargeCorrectifs('{"apps":["Mozilla.Firefox"],"redemarrage":"si-requis"}'), null);
+});
+
+test('correctifs : politique, approbation, anneaux ; une refusée ne part jamais', async () => {
+  const pilote = await enroler(membre, { hostname: 'maj-pilote', site: 'Maj' });
+  const prod = await enroler(membre, { hostname: 'maj-prod', site: 'Maj' });
+  const maj = [{ name: 'openssl', id: 'openssl', kind: 'Système', security: true }, { name: 'htop', id: 'htop', kind: 'Système' }];
+  for (const a of [pilote, prod]) assert.equal((await agentReq(a.jeton, 'POST', '/api/ingest', { hostname: a === pilote ? 'maj-pilote' : 'maj-prod', ip: '198.51.100.11', os: 'Ubuntu', oskind: 'lin', cpu: 1, ram: 1, disk: 1, updates: maj })).status, 200);
+  const base = { cible: 'host', categories: ['securite', 'systeme'], approbation: 'securite', jours: 127, heure: 0, duree_h: 24 };
+  assert.equal((await membre.post('/api/correctifs/politiques', { nom: 'Pilote', ...base, cible_val: 'maj-pilote' })).status, 403);
+  assert.equal((await admin.post('/api/correctifs/politiques', { nom: 'Pilote', ...base, cible_val: 'maj-pilote', anneau: 1 })).status, 200);
+  assert.equal((await admin.post('/api/correctifs/politiques', { nom: 'Prod', ...base, cible_val: 'maj-prod', anneau: 2 })).status, 200);
+  assert.equal((await admin.post('/api/correctifs/politiques', { nom: 'Vide', ...base, categories: [] })).status, 422);
+  const cat = (await lecteur.get('/api/correctifs')).json;
+  assert.ok(cat.maj.some(u => u.cle === 'lin:sys:openssl' && u.statut === 'attente' && u.postes >= 2));
+  // htop (non sécurité, approbation « sécurité ») : refusé à la main ; openssl part sur l'anneau 1 seulement
+  assert.equal((await admin.post('/api/correctifs/decision', { cles: ['lin:sys:htop'], statut: 'refusee' })).status, 200);
+  s.correctifs.tour(new Date());
+  const t = (h) => s.parc.db.prepare("SELECT t.* FROM taches t JOIN machines m ON m.id = t.machine_id WHERE m.host = ? AND t.kind = 'correctifs'").all(h);
+  assert.equal(t('maj-pilote').length, 1);
+  assert.deepEqual(JSON.parse(t('maj-pilote')[0].payload).systeme, ['openssl']);
+  assert.equal(t('maj-prod').length, 0, 'anneau 2 : attend une réussite de l\'anneau 1');
+  // l'agent du pilote rend son résultat : l'anneau 2 suit
+  const job = (await agentReq(pilote.jeton, 'POST', '/api/agent/jobs', {})).json.jobs.find(j => j.kind === 'correctifs');
+  assert.equal((await agentReq(pilote.jeton, 'POST', `/api/agent/jobs/${job.id}/result`, { output: 'ok', rc: 0 })).status, 200);
+  s.correctifs.tour(new Date());
+  assert.equal(t('maj-prod').length, 1);
+  assert.equal(t('maj-pilote').length, 1, 'pas de nouvel essai pendant douze heures');
+  // appliquer à la main : un membre peut, une refusée reste refusée
+  assert.equal((await membre.post('/api/correctifs/appliquer', { cles: ['lin:sys:htop'] })).status, 422);
+  assert.equal((await lecteur.post('/api/correctifs/appliquer', { cles: ['lin:sys:openssl'] })).status, 403);
+  for (const p of (await admin.get('/api/correctifs')).json.politiques) assert.equal((await admin.del(`/api/correctifs/politiques/${p.id}`)).status, 200);
+});
+
+test('scripts : bibliothèque, paramètres en variables, admin sous renfort, résultats par lot', async () => {
+  const lib = (await membre.get('/api/scripts')).json.scripts;
+  assert.ok(lib.length >= 6, 'scripts de départ');
+  assert.equal((await membre.get(`/api/scripts/${lib[0].id}`)).status, 403, 'le code reste à l\'administrateur');
+  const corps = { nom: 'Ping', langage: 'bash', contenu: 'ping -c1 "$NEXARC_HOTE"', parametres: [{ nom: 'HOTE', libelle: 'Hôte', requis: true }] };
+  assert.equal((await admin.post('/api/scripts', { ...corps, parametres: [{ nom: 'hote' }] })).status, 422);
+  assert.equal((await admin.post('/api/scripts', { ...corps, langage: 'perl' })).status, 400);
+  await sansRenfort(async () => assert.equal((await admin.post('/api/scripts', corps)).status, 403));
+  const cree = await admin.post('/api/scripts', corps);
+  assert.equal(cree.status, 200, JSON.stringify(cree.json));
+  const a = await enroler(membre, { hostname: 'script-a', site: 'Scripts' });
+  const ref = refMachineParHote('script-a');
+  assert.equal((await admin.post(`/api/scripts/${cree.json.id}/lancer`, { postes: [ref], params: {} })).status, 422, 'paramètre requis manquant');
+  assert.equal((await membre.post(`/api/scripts/${cree.json.id}/lancer`, { postes: [ref], params: { HOTE: 'example.org' } })).status, 403);
+  const l = await admin.post(`/api/scripts/${cree.json.id}/lancer`, { postes: [ref], params: { HOTE: 'example.org; id' } });
+  assert.equal(l.status, 200, JSON.stringify(l.json));
+  const job = (await agentReq(a.jeton, 'POST', '/api/agent/jobs', {})).json.jobs.find(j => j.kind === 'script');
+  const charge = JSON.parse(job.payload);
+  assert.equal(charge.contenu, corps.contenu, 'le texte du script ne change pas');
+  assert.equal(charge.params.HOTE, 'example.org; id', 'la valeur reste une valeur');
+  await agentReq(a.jeton, 'POST', `/api/agent/jobs/${job.id}/result`, { output: 'PING example.org', rc: 0 });
+  const r = (await admin.get(`/api/lancements/${l.json.lancement}`)).json;
+  assert.equal(r.resultats[0].status, 'fait');
+  assert.match(r.resultats[0].output, /PING/);
+  const tache = s.parc.db.prepare("SELECT sensible FROM taches WHERE kind = 'script' ORDER BY id DESC").get();
+  assert.equal(tache.sensible, 1, 'sortie réservée à l\'administrateur');
+  assert.equal((await admin.del(`/api/scripts/${cree.json.id}`)).status, 200);
+});
+
+test('supervision : moniteurs agent et seuils, alerte ouverte puis résolue', async () => {
+  const a = await enroler(membre, { hostname: 'sup-a', site: 'Supervision' });
+  assert.equal((await admin.post('/api/moniteurs', { nom: 'Nginx', type: 'service', cible: 'site', cible_val: 'Supervision', params: { nom: 'nginx; reboot' } })).status, 422);
+  assert.equal((await membre.post('/api/moniteurs', { nom: 'Nginx', type: 'service', params: { nom: 'nginx' } })).status, 403);
+  const m = await admin.post('/api/moniteurs', { nom: 'Nginx', type: 'service', cible: 'site', cible_val: 'Supervision', params: { nom: 'nginx' }, sev: 'crit' });
+  assert.equal(m.status, 200);
+  assert.equal((await admin.post('/api/moniteurs', { nom: 'CPU', type: 'seuil', cible: 'site', cible_val: 'Supervision', params: { mesure: 'cpu', max: 90, minutes: 0 } })).status, 200);
+  const mon = (await agentReq(a.jeton, 'POST', '/api/agent/jobs', {})).json.moniteurs;
+  const nginx = mon.find(x => x.type === 'service');
+  assert.deepEqual(nginx.params, { nom: 'nginx' });
+  assert.ok(!mon.some(x => x.type === 'seuil'), 'les seuils s\'évaluent au serveur');
+  const remontee = (cpu, ok) => agentReq(a.jeton, 'POST', '/api/ingest', { hostname: 'sup-a', ip: '198.51.100.12', os: 'Ubuntu', oskind: 'lin', cpu, ram: 1, disk: 1, moniteurs: [{ id: nginx.id, ok, valeur: ok ? 'running' : 'stopped' }] });
+  assert.equal((await remontee(97, false)).status, 200);
+  const ouvertes = () => s.parc.db.prepare("SELECT a.regle, a.sev FROM alertes a JOIN machines m ON m.id = a.machine_id WHERE m.host = 'sup-a' AND a.etat = 'ouverte' AND a.regle LIKE 'moniteur:%'").all();
+  assert.equal(ouvertes().length, 2);
+  assert.ok(ouvertes().some(x => x.sev === 'crit'));
+  const fiche = (await lecteur.get(`/api/machines/${refMachineParHote('sup-a')}/moniteurs`)).json.moniteurs;
+  assert.equal(fiche.filter(x => !x.ok).length, 2);
+  await remontee(10, true);
+  assert.equal(ouvertes().length, 0);
+  for (const x of (await admin.get('/api/moniteurs')).json.moniteurs) assert.equal((await admin.del(`/api/moniteurs/${x.id}`)).status, 200);
+});
+
+test('gestionnaires à distance : lister en membre, agir sous renfort, transferts au seul poste et au seul demandeur', async () => {
+  const a = await enroler(membre, { hostname: 'gest-a', site: 'Gestion' });
+  const b = await enroler(membre, { hostname: 'gest-b', site: 'Gestion' });
+  const ref = refMachineParHote('gest-a');
+  const l = await membre.post(`/api/machines/${ref}/gestion`, { objet: 'processus', op: 'lister' });
+  assert.equal(l.status, 200);
+  assert.equal((await membre.post(`/api/machines/${ref}/gestion`, { objet: 'processus', op: 'tuer', pid: 42 })).status, 403);
+  assert.equal((await membre.post(`/api/machines/${ref}/gestion`, { objet: 'fichiers', op: 'lister', chemin: '/' })).status, 403);
+  assert.equal((await admin.post(`/api/machines/${ref}/gestion`, { objet: 'services', op: 'arreter', nom: 'ssh;id' })).status, 400);
+  assert.equal((await admin.post(`/api/machines/${ref}/gestion`, { objet: 'services', op: 'formater', nom: 'ssh' })).status, 422);
+  const job = (await agentReq(a.jeton, 'POST', '/api/agent/jobs', {})).json.jobs.find(j => j.kind === 'gestion');
+  await agentReq(a.jeton, 'POST', `/api/agent/jobs/${job.id}/result`, { output: JSON.stringify({ processus: [{ pid: 1, nom: 'init' }] }), rc: 0 });
+  const lu = (await membre.get(`/api/machines/${ref}/gestion/${l.json.tache}`)).json;
+  assert.equal(lu.donnees.processus[0].nom, 'init');
+  // télécharger : l'autre agent ne peut pas remplir le transfert, le demandeur le lit une fois
+  const t = await admin.post(`/api/machines/${ref}/gestion`, { objet: 'fichiers', op: 'telecharger', chemin: '/etc/hostname' });
+  assert.equal(t.status, 200);
+  assert.equal((await agentReq(b.jeton, 'POST', `/api/agent/transferts/${t.json.transfert}`, undefined, { brut: 'volé' })).status, 404);
+  assert.equal((await agentReq(a.jeton, 'POST', `/api/agent/transferts/${t.json.transfert}`, undefined, { brut: 'gest-a\n' })).status, 200);
+  assert.equal((await membre.get(`/api/transferts/${t.json.transfert}`)).status, 403);
+  const f = await admin.get(`/api/transferts/${t.json.transfert}`);
+  assert.equal(f.texte, 'gest-a\n');
+  assert.match(f.entetes['content-disposition'], /attachment; filename="hostname"/);
+  assert.equal((await admin.get(`/api/transferts/${t.json.transfert}`)).status, 404, 'une seule fois');
+  // déposer : corps brut, chemin en paramètre, pris une fois par le bon agent
+  const d = await admin.req('POST', `/api/machines/${ref}/fichiers?chemin=${encodeURIComponent('/tmp/note.txt')}`, undefined, { brut: 'bonjour' });
+  assert.equal(d.status, 200, d.texte);
+  const dj = (await agentReq(a.jeton, 'POST', '/api/agent/jobs', {})).json.jobs.find(j => j.kind === 'gestion' && JSON.parse(j.payload).op === 'deposer');
+  const tr = JSON.parse(dj.payload).transfert;
+  assert.equal((await agentReq(b.jeton, 'GET', `/api/agent/transferts/${tr}`)).status, 404);
+  assert.equal((await agentReq(a.jeton, 'GET', `/api/agent/transferts/${tr}`)).texte, 'bonjour');
+  assert.equal((await agentReq(a.jeton, 'GET', `/api/agent/transferts/${tr}`)).status, 404);
+});
+
+test('rapports : CSV sans injection de formule, PDF valide, isolation appliquée', async () => {
+  const a = await enroler(membre, { hostname: 'rapport-a', site: 'Rapports' });
+  await agentReq(a.jeton, 'POST', '/api/ingest', { hostname: 'rapport-a', ip: '198.51.100.13', os: '=HYPERLINK("http://example.org")', oskind: 'lin', cpu: 1, ram: 1, disk: 1 });
+  const { enCsv } = await import('../src/rapports.js');
+  assert.equal(enCsv({ colonnes: ['a'], lignes: [['+1'], ['@x'], ['-2'], ['ok']] }), '\uFEFFa\r\n\'+1\r\n\'@x\r\n\'-2\r\nok\r\n');
+  const csv = await lecteur.get('/api/rapports?type=inventaire&format=csv');
+  assert.equal(csv.status, 200);
+  assert.match(csv.entetes['content-type'], /text\/csv/);
+  assert.ok(csv.texte.startsWith('﻿'));
+  assert.ok(csv.texte.includes("'=HYPERLINK"), 'une cellule qui commence par = est neutralisée');
+  for (const type of ['inventaire', 'conformite', 'correctifs']) {
+    const pdf = await lecteur.req('GET', `/api/rapports?type=${type}&format=pdf`);
+    assert.equal(pdf.status, 200);
+    assert.ok(pdf.texte.startsWith('%PDF-1.'), type);
+    assert.ok(pdf.texte.trimEnd().endsWith('%%EOF'));
+  }
+  assert.equal((await lecteur.get('/api/rapports?type=secrets&format=csv')).status, 400);
+});
+
+test('isolation par client : un compte limité ne voit ni ne touche les autres parcs', async () => {
+  await enroler(membre, { hostname: 'client-a1', site: 'Client A' });
+  await enroler(membre, { hostname: 'client-b1', site: 'Client B' });
+  const { comptes, parcs } = (await admin.get('/api/acces')).json;
+  const bruno = comptes.find(c => c.identifiant === 'bruno').id;
+  const parcA = parcs.find(p => p.nom === 'Client A').id;
+  assert.equal((await membre.post('/api/acces', { compte: bruno, parcs: [parcA] })).status, 403);
+  await sansRenfort(async () => assert.equal((await admin.post('/api/acces', { compte: bruno, parcs: [parcA] })).status, 403));
+  assert.equal((await admin.post('/api/acces', { compte: bruno, parcs: [parcA] })).status, 200);
+  try {
+    const etat = (await membre.get('/api/state')).json;
+    const hotes = etat.machines.map(m => m.host);
+    assert.ok(hotes.includes('client-a1'));
+    assert.ok(!hotes.includes('client-b1'));
+    const refB = refMachineParHote('client-b1');
+    assert.equal((await membre.get(`/api/machines/${refB}/moniteurs`)).status, 404, 'même pas « interdit » : introuvable');
+    assert.equal((await membre.post(`/api/machines/${refB}/jobs`, { kind: 'inventory' })).status, 404);
+    assert.ok(!(await membre.get('/api/parcs')).json.parcs.some(p => p.nom === 'Client B'));
+    assert.equal((await membre.post('/api/parcs', { nom: 'Nouveau' })).status, 403);
+    const csv = (await membre.get('/api/rapports?type=inventaire&format=csv')).texte;
+    assert.ok(csv.includes('client-a1') && !csv.includes('client-b1'));
+    assert.ok((await admin.get('/api/state')).json.machines.some(m => m.host === 'client-b1'), 'l\'administrateur voit tout');
+  } finally {
+    assert.equal((await admin.post('/api/acces', { compte: bruno, parcs: [] })).status, 200);
+  }
+  assert.ok((await membre.get('/api/state')).json.machines.some(m => m.host === 'client-b1'));
 });

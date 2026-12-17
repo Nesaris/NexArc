@@ -11,6 +11,7 @@
 // Une valeur que l'agent n'a pas su lire (« inconnu », vide) ne change rien :
 // ni ouverture sur une supposition, ni résolution sur un silence.
 import { nouvelleRef, secondes, transaction } from './base.js';
+import { sante } from './materiel.js';
 
 const GARDE_RESOLUES_J = 30;
 
@@ -23,6 +24,9 @@ const REGLES = {
   correctifs: { sev: 'warn', libelle: 'Correctifs de sécurité en attente' },
   disque: { sev: 'warn', libelle: 'Disque presque plein' },
   risque: { sev: 'warn', libelle: 'Score de risque élevé' },
+  'sante-disque': { sev: 'crit', libelle: 'Disque en défaut ou usé' },
+  batterie: { sev: 'warn', libelle: 'Batterie usée' },
+  materiel: { sev: 'info', libelle: 'Matériel modifié' },
 };
 
 const AV_EN_DEFAUT = new Set(['absent', 'inactif']);
@@ -47,6 +51,16 @@ export class Alertes {
       ? `${m.sec_n || 0} correctif(s) de sécurité en attente depuis plus de ${s.correctifsJours} jour(s).` : null;
     etat.disque = m.disk >= s.disquePct ? `Disque rempli à ${m.disk} % (seuil ${s.disquePct} %).` : null;
     etat.risque = m.risk >= s.risque ? `Score de risque ${m.risk} (seuil ${s.risque}).` : null;
+    // Santé du matériel, d'après le dernier inventaire détaillé.
+    let inv = null; try { inv = m.inventory ? JSON.parse(m.inventory) : null; } catch { inv = null; }
+    const sa = sante(inv, { usureDisquePct: s.usureDisquePct ?? 90, batteriePct: s.batteriePct ?? 60 });
+    if ('sante-disque' in sa) etat['sante-disque'] = sa['sante-disque'];
+    if ('batterie' in sa) etat.batterie = s.batteriePct === 0 ? null : sa.batterie;
+    // Matériel modifié : ouverte tant que le dernier changement a moins de N jours.
+    const jours = s.materielJours ?? 7;
+    const dernier = this.db.prepare('SELECT at, texte, (SELECT COUNT(*) FROM materiel_hist h2 WHERE h2.machine_id = h.machine_id AND h2.at = h.at) n FROM materiel_hist h WHERE machine_id = ? ORDER BY id DESC LIMIT 1').get(m.id);
+    etat.materiel = jours && dernier && now - dernier.at < jours * 86400
+      ? `${dernier.texte}${dernier.n > 1 ? ` (+${dernier.n - 1} autre${dernier.n > 2 ? 's' : ''})` : ''}.` : null;
     return etat;
   }
 
@@ -69,17 +83,18 @@ export class Alertes {
     }
   }
 
-  appliquer(m, etat, now) {
+  // sevs : la sévérité d'une règle qui n'est pas des REGLES (un moniteur).
+  appliquer(m, etat, now, sevs = {}) {
     for (const [regle, texte] of Object.entries(etat)) {
       const ouverte = this.db.prepare("SELECT * FROM alertes WHERE machine_id = ? AND regle = ? AND etat = 'ouverte'").get(m.id, regle);
-      if (texte && !ouverte) this.ouvrir(m, regle, texte, now);
+      if (texte && !ouverte) this.ouvrir(m, regle, texte, now, sevs[regle]);
       else if (texte && ouverte.txt !== texte) this.db.prepare('UPDATE alertes SET txt = ?, maj = ? WHERE id = ?').run(texte, now, ouverte.id);
       else if (!texte && ouverte) this.resoudre(m, ouverte, now);
     }
   }
 
-  ouvrir(m, regle, texte, now) {
-    const ref = nouvelleRef(), sev = REGLES[regle].sev;
+  ouvrir(m, regle, texte, now, sevMoniteur = 'warn') {
+    const ref = nouvelleRef(), sev = REGLES[regle]?.sev || sevMoniteur;
     const r = this.db.prepare(`INSERT INTO alertes(ref, regle, sev, txt, machine_id, etat, cree, maj)
       VALUES(?,?,?,?,?,'ouverte',?,?) ON CONFLICT DO NOTHING`).run(ref, regle, sev, texte, m.id, now, now);
     if (!r.changes) return;
