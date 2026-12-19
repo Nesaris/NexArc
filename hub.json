@@ -248,6 +248,23 @@
       "help": "Adresse que les agents utiliseront pour joindre NEXARC (vide = celle de la requête d'enrôlement)."
     },
     {
+      "key": "SOCLE_DECOR",
+      "label": "Décor de l’écran de connexion",
+      "type": "select",
+      "default": "mains",
+      "options": [
+        {
+          "value": "mains",
+          "label": "Les deux mains"
+        },
+        {
+          "value": "ange",
+          "label": "L’ange déchu"
+        }
+      ],
+      "help": "Dessiné en points aux couleurs de la gamme, derrière la carte de connexion."
+    },
+    {
       "key": "SOCLE_HTTP",
       "label": "Accès sans HTTPS",
       "type": "select",
