@@ -53,6 +53,9 @@
 .powerbox{display:inline-flex;gap:6px;align-items:center;padding:4px 6px;background:var(--well);border-radius:11px}
 
 .metricgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--ecart);margin-bottom:18px}
+.metricgrid.q4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.mcard.chaud .val span{color:var(--alarm)}
+td.rouge{color:var(--alarm)}
 .mcard{background:var(--surface);border-radius:var(--r-carte);box-shadow:var(--lift);padding:15px 16px 8px;min-width:0;overflow:hidden}
 .mcard .lbl{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px;text-transform:none;letter-spacing:0;margin-bottom:8px}
 .mcard .val{font-size:30px;font-weight:500;letter-spacing:-.03em;line-height:1}
@@ -92,6 +95,7 @@
 
 @container stage (max-width:760px){
   .metricgrid{grid-template-columns:minmax(0,1fr)}
+  .metricgrid.q4{grid-template-columns:repeat(2,minmax(0,1fr))}
   .detailhead h1{font-size:20px}
 }
 @container stage (max-width:520px){
@@ -100,6 +104,7 @@
   .detailhead .grow1{flex:1 1 calc(100% - 68px);min-width:0}
   .detailhead .actions{margin-left:0;flex-basis:100%}
   .metricgrid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .metricgrid.q4{grid-template-columns:repeat(2,minmax(0,1fr))}
   .metricgrid .mcard .val{font-size:26px}
 }
 @media (max-width:560px){

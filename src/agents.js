@@ -147,6 +147,7 @@ export class Agents {
       JSON.stringify([body.cpu]), body.mesh_node || null, now, now);
     this.db.prepare('DELETE FROM jetons_attente WHERE jeton_hash = ?').run(hashJeton(jeton));
     const m = this.db.prepare('SELECT * FROM machines WHERE ref = ?').get(ref);
+    this.appliquerTemperature(m, body);
     this.appliquerInventaire(m, body, now);
     this.synapse?.machineEnrolee(m.host, m.os, m.site, m.ip || '');
     this.flux?.(this.parc.pousser(`Nouvel agent enrôlé : ${m.host}.`, body.ip || ''));
@@ -168,11 +169,23 @@ export class Agents {
       host, body.ip || null, body.os || '', body.oskind,
       body.cpu, body.ram, body.disk, body.av, body.fw, body.enc, body.patch, suivi.sec_n, suivi.sec_depuis, this.risque(body, suivi.sec_n),
       JSON.stringify(hist), body.mesh_node || null, now, m.id);
+    this.appliquerTemperature(m, body);
     this.appliquerInventaire(this.parc.machine(m.id), body, now);
     if (revenu) this.synapse?.machineRevenue(m.host, m.site);
     this.alertes?.evaluer(m.id, now);
     this.supervision?.relever(this.parc.machine(m.id), body.moniteurs, now);
     return { ok: true };
+  }
+
+  // Température : un agent sans sonde (ou d'avant 2.15.0) n'en envoie pas,
+  // la colonne repasse à NULL et l'historique s'interrompt.
+  appliquerTemperature(m, body) {
+    const t = Number.isInteger(body.temp) ? body.temp : null;
+    let hist; try { hist = JSON.parse(m.temp_hist || '[]'); } catch { hist = []; }
+    if (t !== null) { hist.push(t); hist = hist.slice(-24); }
+    const sondes = sondesPropres(body.temps);
+    this.db.prepare('UPDATE machines SET temp = ?, temp_hist = ?, temps = ? WHERE id = ?')
+      .run(t, JSON.stringify(hist), sondes && sondes.length ? JSON.stringify(sondes) : null, m.id);
   }
 
   // L'inventaire arrive périodiquement ; chaque champ est déjà borné par le
@@ -234,4 +247,18 @@ export class Agents {
     this.alertes?.evaluerPresence(now);
     return lignes;
   }
+}
+
+// Sondes de température remontées : bornées et nettoyées avant d'être
+// gardées (nom, sorte, valeurs plausibles en °C).
+const SORTES_SONDE = new Set(['cpu', 'gpu', 'board', 'disk']);
+export function sondesPropres(liste) {
+  if (!Array.isArray(liste)) return null;
+  const deg = v => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 200 ? Math.round(v * 10) / 10 : undefined);
+  const out = [];
+  for (const s of liste.slice(0, 24)) {
+    if (!s || typeof s !== 'object' || deg(s.c) === undefined || deg(s.c) >= 150) continue;
+    out.push({ name: String(s.name || 'sonde').replace(/[\u0000-\u001f]/g, '').slice(0, 40), kind: SORTES_SONDE.has(s.kind) ? s.kind : 'board', c: deg(s.c), high: deg(s.high), crit: deg(s.crit) });
+  }
+  return out;
 }

@@ -46,13 +46,13 @@ export function parametres(type, p) {
       if (!CHEMIN.test(p.chemin || '') || !ent(p.max, 1, 100)) return 'Volume (C:\\ ou /data) et seuil en % attendus.';
       return { chemin: p.chemin, max: p.max };
     case 'seuil':
-      if (!['cpu', 'ram', 'disk'].includes(p.mesure) || !ent(p.max, 1, 100) || !ent(p.minutes, 0, 1440)) return 'Mesure (cpu, ram, disk), seuil en % et durée en minutes attendus.';
+      if (!['cpu', 'ram', 'disk', 'temp'].includes(p.mesure) || !ent(p.max, 1, p.mesure === 'temp' ? 130 : 100) || !ent(p.minutes, 0, 1440)) return 'Mesure (cpu, ram, disk, temp), seuil (en %, ou en °C pour temp) et durée en minutes attendus.';
       return { mesure: p.mesure, max: p.max, minutes: p.minutes };
     default: return 'Type de moniteur inconnu.';
   }
 }
 
-const MESURES = { cpu: 'Processeur', ram: 'Mémoire', disk: 'Disque' };
+const MESURES = { cpu: 'Processeur', ram: 'Mémoire', disk: 'Disque', temp: 'Température' };
 
 export class Supervision {
   constructor(db, { taches, alertes }) { this.db = db; this.taches = taches; this.alertes = alertes; }
@@ -114,8 +114,10 @@ export class Supervision {
       const p = JSON.parse(m.params), regle = 'moniteur:' + m.ref;
       let ok, valeur;
       if (m.type === 'seuil') {
+        // Un poste sans sonde n'est pas évalué en température.
+        if (p.mesure === 'temp' && !Number.isInteger(machine.temp)) continue;
         const v = Number(machine[p.mesure]) || 0;
-        ok = v < p.max; valeur = `${v} %`;
+        ok = v < p.max; valeur = p.mesure === 'temp' ? `${v} °C` : `${v} %`;
       } else {
         const r = par.get(m.ref);
         if (!r || typeof r.ok !== 'boolean') continue;   // non évalué : rien ne change
@@ -137,7 +139,7 @@ export class Supervision {
       case 'processus': return p.absent ? `${m.nom} : processus ${p.nom} en cours d'exécution.` : `${m.nom} : processus ${p.nom} absent.`;
       case 'journal': return `${m.nom} : ${valeur} événement(s) ${p.niveau} dans ${p.journal} en ${p.minutes} min (seuil ${p.seuil}).`;
       case 'volume': return `${m.nom} : ${p.chemin} rempli à ${valeur} (seuil ${p.max} %).`;
-      default: return `${m.nom} : ${MESURES[p.mesure]} à ${valeur} (seuil ${p.max} %${p.minutes ? ` pendant ${p.minutes} min` : ''}).`;
+      default: return `${m.nom} : ${MESURES[p.mesure]} à ${valeur} (seuil ${p.max} ${p.mesure === 'temp' ? '°C' : '%'}${p.minutes ? ` pendant ${p.minutes} min` : ''}).`;
     }
   }
 

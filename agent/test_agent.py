@@ -11,6 +11,7 @@ Le certificat d'essai vient de l'aide du socle (socle/essai/smtp.js), lancée
 par Node : la bibliothèque standard de Python ne sait pas en fabriquer un.
 """
 import base64
+import collections
 import hashlib
 import importlib.util
 import json
@@ -755,6 +756,40 @@ class Rmm(unittest.TestCase):
             {'id': 'e', 'type': 'inconnu', 'params': {}},
         ])
         self.assertEqual([(x['id'], x['ok']) for x in r], [('a', True), ('b', False), ('c', True)])
+
+
+class Temperatures(unittest.TestCase):
+    """Sondes de température : sorties réelles de psutil, Windows, nvidia-smi, macOS."""
+
+    def test_psutil(self):
+        T = collections.namedtuple('T', 'label current high critical')
+        s = agent.analyser_psutil_temps({
+            'coretemp': [T('Package id 0', 61.0, 80.0, 100.0), T('Core 0', 58.0, 80.0, 100.0)],
+            'acpitz': [T('', 27.8, None, None), T('', 29.8, None, None)],
+            'nvme': [T('Composite', 41.85, 81.85, 84.85)],
+            'k10temp': [T('Tctl', 0.0, None, None)],
+        })
+        self.assertEqual([(x['name'], x['kind'], x['c']) for x in s], [
+            ('Package id 0', 'cpu', 61.0), ('Core 0', 'cpu', 58.0), ('acpitz 1', 'board', 27.8), ('acpitz 2', 'board', 29.8), ('Composite', 'disk', 41.9)])
+        self.assertEqual(s[0]['crit'], 100.0)
+        self.assertEqual(agent.temp_principale(s), 61)
+        self.assertEqual(agent.temp_principale([x for x in s if x['kind'] != 'cpu']), 30)
+        self.assertIsNone(agent.temp_principale([x for x in s if x['kind'] == 'disk']))
+        self.assertEqual(agent.analyser_psutil_temps({}), [])
+
+    def test_zones_et_windows(self):
+        z = agent.analyser_thermal_zones([('x86_pkg_temp', '52000\n'), ('acpitz', '-273000'), ('iwlwifi_1', 'x')])
+        self.assertEqual(z, [{'name': 'x86_pkg_temp', 'kind': 'cpu', 'c': 52.0}])
+        w = agent.analyser_temp_windows('{"name":"TZ00_0","c":49.9,"crit":119.9}')
+        self.assertEqual(w, [{'name': 'TZ00_0', 'kind': 'board', 'c': 49.9, 'crit': 119.9}])
+        self.assertEqual(len(agent.analyser_temp_windows('[{"name":"CPUZ_0","c":55},{"name":"TZ01","c":-273.2}]')), 1)
+        self.assertEqual(agent.analyser_temp_windows('Accès refusé'), [])
+
+    def test_gpu_et_mac(self):
+        self.assertEqual(agent.analyser_nvidia_smi('NVIDIA GeForce RTX 3060, 47\nbad\n'), [{'name': 'NVIDIA GeForce RTX 3060', 'kind': 'gpu', 'c': 47.0}])
+        m = agent.analyser_powermetrics('**** SMC sensors ****\n\nCPU die temperature: 52.31 C\nGPU die temperature: 44.00 C\n')
+        self.assertEqual([(x['name'], x['c']) for x in m], [('CPU die', 52.3), ('GPU die', 44.0)])
+        self.assertEqual(agent.temp_principale(m), 52)
 
 
 if __name__ == '__main__':

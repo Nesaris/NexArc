@@ -85,7 +85,7 @@ export async function demarrer(envBrut = process.env, { log = CONSOLE } = {}) {
   const flux = new Flux();
   const alertes = new Alertes(db, {
     parc, flux, synapse,
-    seuils: { horsLigneMin: cfg.alerteHorsLigneMin, correctifsJours: cfg.alerteCorrectifsJours, disquePct: cfg.alerteDisquePct, risque: cfg.alerteRisque, usureDisquePct: cfg.alerteUsureDisquePct, batteriePct: cfg.alerteBatteriePct, materielJours: cfg.alerteMaterielJours },
+    seuils: { horsLigneMin: cfg.alerteHorsLigneMin, correctifsJours: cfg.alerteCorrectifsJours, disquePct: cfg.alerteDisquePct, risque: cfg.alerteRisque, usureDisquePct: cfg.alerteUsureDisquePct, batteriePct: cfg.alerteBatteriePct, materielJours: cfg.alerteMaterielJours, tempC: cfg.alerteTempC },
   });
   const agents = new Agents(db, { parc, maxMachines: cfg.maxMachines, synapse, alertes, flux: l => flux.pousser({ t: 'flux', ...l }) });
   const taches = new Taches(db, { parc, synapse, journal: socle.journal, flux, commandeLibre: cfg.commandeLibre });

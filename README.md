@@ -35,6 +35,7 @@ Commercial RMM tools are expensive and send your fleet data to someone else's cl
 - **Sites / groups** — organize machines by site, customer or VLAN.
 - **Remote tasks & automations** — inventory, install, uninstall, update, wake; scheduled tasks on any group.
 - **Detailed hardware** — manufacturer, model and serial, motherboard and BIOS, CPU, memory modules per slot, physical disks with health, GPUs, monitors, battery; a hardware change raises an alert.
+- **Temperatures** — CPU, motherboard, GPU and NVMe sensors (Linux, Windows, Intel Macs, NVIDIA cards) with every report: current value and trend on the machine page, every sensor in Components, an overheating alert (85 °C by default, `NEXARC_ALERT_TEMP`) and °C thresholds in Monitoring.
 - **Patch management** — policies per target (site, OS, machine) with deployment rings, approval (automatic, security only, manual), maintenance windows, categories (security, system, third-party apps through winget, Homebrew or the package manager) and reboot when required. Approve, decline or push any reported update.
 - **Script library** — PowerShell, cmd, bash, sh and Python scripts with parameters (passed as `NEXARC_<NAME>` environment variables), run on a machine, a site or the whole fleet, with per-machine results.
 - **Monitoring** — services, processes, event logs (Windows and journald), volumes and thresholds (CPU, memory, disk for N minutes); a failing monitor opens an alert that clears itself.

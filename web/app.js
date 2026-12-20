@@ -58,6 +58,7 @@ ajouterPictos({
   ecran2: '<rect x="3" y="5" width="18" height="11" rx="2"/><path d="M7 20h10M12 16v4"/>',
   puce: '<rect x="6" y="6" width="12" height="12" rx="2.4"/><rect x="9.5" y="9.5" width="5" height="5" rx="1.2"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/>',
   disque: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.4"/>',
+  thermo: '<path d="M10 13.6V5a2 2 0 0 1 4 0v8.6a4 4 0 1 1-4 0z"/><path d="M12 9v6"/>',
   memoire: '<rect x="3.5" y="7" width="17" height="10" rx="2"/><path d="M7 7V5M12 7V5M17 7V5"/>',
   terminal: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M7 9l3 3-3 3M12.5 15h4"/>',
   reseau: '<circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M12 7v4M12 11 6 17M12 11l6 6"/>',
@@ -247,6 +248,7 @@ function ligneMachine(m, avecOs) {
     h('td', { class: 'cache-m dim', text: m.site }),
     avecOs ? h('td', { class: 'cache-l dim', text: m.os }) : null,
     avecOs ? h('td', { class: 'mono cache-l', text: m.online ? m.cpu + '%' : '—' }) : null,
+    avecOs ? h('td', { class: 'mono cache-l' + (m.online && m.temp >= 85 ? ' rouge' : ''), text: m.online && m.temp != null ? m.temp + ' °C' : '—' }) : null,
     h('td', { class: 'cache-s' }, h('div', { class: 'risk ' + classeRisque(m.risk) }, h('div', { class: 'rail2' }, jauge), h('b', { text: String(m.risk) }))),
     h('td', {}, tagEtat(m)));
   tr.addEventListener('click', () => aller('detail', { ref: m.id }));
@@ -569,7 +571,7 @@ function ligneFeed(f) {
 
 // Les postes d'une liste en tableau : la même ligne partout (Postes, un parc).
 function tableauPostes(list, vide = 'Aucun poste.') {
-  return h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', { text: 'Poste' }), h('th', { class: 'cache-m', text: 'Parc' }), h('th', { class: 'cache-l', text: 'Système' }), h('th', { class: 'cache-l', text: 'CPU' }), h('th', { class: 'cache-s', text: 'Risque' }), h('th', { text: 'État' }))),
+  return h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', { text: 'Poste' }), h('th', { class: 'cache-m', text: 'Parc' }), h('th', { class: 'cache-l', text: 'Système' }), h('th', { class: 'cache-l', text: 'CPU' }), h('th', { class: 'cache-l', text: 'Temp.' }), h('th', { class: 'cache-s', text: 'Risque' }), h('th', { text: 'État' }))),
     h('tbody', {}, list.length ? list.slice().sort((a, b) => b.risk - a.risk).map(m => ligneMachine(m, true)) : h('tr', {}, h('td', { colspan: 6, class: 'vide', text: vide })))));
 }
 
@@ -716,7 +718,7 @@ async function pageMachines() {
         admin && aMettreAJour().length ? h('button', { class: 'btn', type: 'button', onclick: () => majAgents() }, icone('correctif', 15), `Mettre à jour les agents (${aMettreAJour().length})`) : null,
         peutAgir ? h('button', { class: 'btn solid', type: 'button', onclick: () => dialogueInscription(false) }, icone('plus', 15), 'Ajouter un poste') : null)),
     h('div', { class: 'card' }, h('div', { class: 'pad rowline' }, chips, q, compte),
-      h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', { text: 'Poste' }), h('th', { class: 'cache-m', text: 'Parc' }), h('th', { class: 'cache-l', text: 'Système' }), h('th', { class: 'cache-l', text: 'CPU' }), h('th', { class: 'cache-s', text: 'Risque' }), h('th', { text: 'État' }))), corps))));
+      h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', { text: 'Poste' }), h('th', { class: 'cache-m', text: 'Parc' }), h('th', { class: 'cache-l', text: 'Système' }), h('th', { class: 'cache-l', text: 'CPU' }), h('th', { class: 'cache-l', text: 'Temp.' }), h('th', { class: 'cache-s', text: 'Risque' }), h('th', { text: 'État' }))), corps))));
 }
 
 const LIBELLES_REGLES = {
@@ -865,7 +867,8 @@ async function pageDetail(ref) {
   const m = E.machines.find(x => x.id === ref);
   if (!m) { setTimeout(() => aller('machines'), 0); return h('div', { class: 'page' }, h('p', { class: 'vide', text: 'Poste introuvable.' })); }
   const spark = id => h('svg', { class: 'spark', id, viewBox: '0 0 260 38', preserveAspectRatio: 'none' });
-  const cpuS = spark('s-cpu'), ramS = spark('s-ram'), diskS = spark('s-disk');
+  const cpuS = spark('s-cpu'), ramS = spark('s-ram'), diskS = spark('s-disk'), tempS = spark('s-temp');
+  const avecTemp = m.temp != null || (m.temp_hist || []).length > 0;
   const kv = (k, v) => h('div', { class: 'kv' }, h('span', { class: 'k', text: k }), h('span', { class: 'v', text: v }));
   const isAgent = m.source === 'agent';
   // Écran et terminal par l'agent : des onglets de la fiche, comme l'écran
@@ -903,12 +906,14 @@ async function pageDetail(ref) {
       h('div', { class: 'big ' + (m.risk >= 75 ? 'hot' : '') }, icone(osIcone(m.oskind), 22)),
       h('div', { class: 'grow1' }, h('h1', { class: 'tronque', text: m.host }), h('div', { class: 'sub dim', text: `${m.ip || '—'} · parc ${m.site}` })),
       h('div', { class: 'actions' }, actionsDetail(m))),
-    h('div', { class: 'metricgrid' },
+    h('div', { class: 'metricgrid' + (avecTemp ? ' q4' : '') },
       h('div', { class: 'mcard' }, h('div', { class: 'lbl' }, icone('puce', 15), 'Processeur'), h('div', { class: 'val' }, h('span', { text: m.online ? String(m.cpu) : '—' }), h('em', { text: '%' })), cpuS),
       h('div', { class: 'mcard' }, h('div', { class: 'lbl' }, icone('memoire', 15), 'Mémoire'), h('div', { class: 'val' }, h('span', { text: m.online ? String(m.ram) : '—' }), h('em', { text: '%' })), ramS),
-      h('div', { class: 'mcard' }, h('div', { class: 'lbl' }, icone('disque', 15), 'Disque'), h('div', { class: 'val' }, h('span', { text: String(m.disk) }), h('em', { text: '%' })), diskS)),
+      h('div', { class: 'mcard' }, h('div', { class: 'lbl' }, icone('disque', 15), 'Disque'), h('div', { class: 'val' }, h('span', { text: String(m.disk) }), h('em', { text: '%' })), diskS),
+      avecTemp ? h('div', { class: 'mcard' + (m.online && m.temp >= 85 ? ' chaud' : ''), title: (m.temps || []).map(t => `${t.name} : ${t.c} °C`).join('\n') },
+        h('div', { class: 'lbl' }, icone('thermo', 15), 'Température'), h('div', { class: 'val' }, h('span', { text: m.online && m.temp != null ? String(m.temp) : '—' }), h('em', { text: '°C' })), tempS) : null),
     tabs, paneInfo, paneComp, paneSoft, paneTerm, paneGestion, paneEcran, paneShell);
-  requestAnimationFrame(() => { dessinerSpark(cpuS, m.hist, 'var(--accent)'); dessinerSpark(ramS, m.hist.map(v => Math.min(95, v + 20)), 'var(--warn)'); dessinerSpark(diskS, m.hist.map(() => m.disk), 'var(--muted)'); });
+  requestAnimationFrame(() => { dessinerSpark(cpuS, m.hist, 'var(--accent)'); dessinerSpark(ramS, m.hist.map(v => Math.min(95, v + 20)), 'var(--warn)'); dessinerSpark(diskS, m.hist.map(() => m.disk), 'var(--muted)'); if (avecTemp) dessinerSpark(tempS, m.temp_hist || [], m.temp >= 85 ? 'var(--alarm)' : 'var(--warn)', 110); });
   return page;
 }
 
@@ -979,6 +984,15 @@ function carteComposants(m) {
     kv('Édition', sys.edition), kv('Build', sys.build), kv('Noyau', inv.kernel), kv('Architecture', inv.arch),
     kv('Installé le', sys.install), kv('Démarré le', date(sys.boot)),
     kv('Utilisateur', sys.user), kv(sys.joined ? 'Domaine' : 'Groupe de travail', sys.domain)));
+
+  // Sondes de température du dernier rapport, les plus chaudes d'abord.
+  const sondes = [...(m.temps || [])].sort((a, b) => b.c - a.c);
+  const SORTES = { cpu: 'Processeur', gpu: 'Carte graphique', board: 'Carte mère', disk: 'Disque' };
+  if (sondes.length) cartes.push(carte('Températures', m.online ? 'dernier relevé' : 'hors ligne',
+    tableau([['Sonde'], ['Composant', 'cache-s'], ['Actuelle'], ['Critique', 'cache-m']],
+      sondes.map(t => h('tr', {}, h('td', { class: 'mono', text: t.name }), h('td', { class: 'cache-s dim', text: SORTES[t.kind] || '—' }),
+        h('td', { class: 'mono' + ((t.crit && t.c >= t.crit - 10) || t.c >= 85 ? ' rouge' : ''), text: t.c + ' °C' }),
+        h('td', { class: 'cache-m mono dim', text: t.crit ? t.crit + ' °C' : t.high ? t.high + ' °C' : '—' }))))));
 
   const barrettes = inv.memory || [];
   const occ = inv.memory_slots ? `${barrettes.length} / ${inv.memory_slots} emplacements` : barrettes.length ? `${barrettes.length} barrette${barrettes.length > 1 ? 's' : ''}` : '';
@@ -1400,9 +1414,9 @@ function ageDe(cree) {
   return `il y a ${Math.round(d / 86400)} j`;
 }
 const SVGNS = 'http://www.w3.org/2000/svg';
-function dessinerSpark(el, valeurs, couleur) {
+function dessinerSpark(el, valeurs, couleur, plafond = 100) {
   if (!valeurs.length) return;
-  const W = 260, H = 38, max = Math.max(...valeurs, 100);
+  const W = 260, H = 38, max = Math.max(...valeurs, plafond);
   const pts = valeurs.map((v, i) => `${i * (W / Math.max(1, valeurs.length - 1))} ${H - (v / max) * (H - 4) - 2}`).join(' L');
   const path = (d, attrs) => { const p = document.createElementNS(SVGNS, 'path'); p.setAttribute('d', d); for (const [k, v] of Object.entries(attrs)) p.setAttribute(k, v); return p; };
   el.replaceChildren(

@@ -47,6 +47,7 @@ export const SPEC_NEXARC = {
   alerteUsureDisquePct: { env: 'NEXARC_ALERT_DISK_WEAR_PERCENT', type: 'entier', min: 50, max: 100, defaut: 90 },
   alerteBatteriePct: { env: 'NEXARC_ALERT_BATTERY_PERCENT', type: 'entier', min: 0, max: 100, defaut: 60 },
   alerteMaterielJours: { env: 'NEXARC_ALERT_HARDWARE_DAYS', type: 'entier', min: 0, max: 90, defaut: 7 },
+  alerteTempC: { env: 'NEXARC_ALERT_TEMP', type: 'entier', min: 0, max: 120, defaut: 85 },
   // Prise en main à distance MeshCentral (facultatif). URL vide : désactivé.
   meshUrl: { env: 'NEXARC_MESH_URL', type: 'url' },
   meshUser: { env: 'NEXARC_MESH_USER', type: 'chaine' },
@@ -94,6 +95,7 @@ export const REGLAGES_NEXARC = [
   { env: 'NEXARC_ALERT_DISK_WEAR_PERCENT', groupe: 'Alertes', libelle: 'Alerte usure d’un SSD à (%)', depuis: '2.13.0' },
   { env: 'NEXARC_ALERT_BATTERY_PERCENT', groupe: 'Alertes', libelle: 'Alerte batterie sous (% de sa capacité d’origine)', depuis: '2.13.0', aide: '0 : désactivée.' },
   { env: 'NEXARC_ALERT_HARDWARE_DAYS', groupe: 'Alertes', libelle: 'Alerte matériel modifié pendant (jours)', depuis: '2.13.0', aide: 'Barrette, disque, carte graphique, écran ajouté ou retiré, BIOS changé. 0 : désactivée.' },
+  { env: 'NEXARC_ALERT_TEMP', groupe: 'Alertes', libelle: 'Alerte surchauffe à partir de (°C)', depuis: '2.15.0', aide: 'La sonde la plus chaude du processeur (sinon de la carte mère). Refermée 5 °C dessous. 0 : désactivée.' },
   { env: 'NEXARC_REMOTE_CONTROL', groupe: 'Prise en main à distance', libelle: 'Écran et terminal par l’agent', depuis: '2.7.0',
     aide: 'L’agent ouvre lui-même la connexion : aucun port à ouvrir sur les machines. Réservé aux administrateurs, identité confirmée, et chaque ouverture va au journal.' },
   { env: 'NEXARC_MESH_URL', groupe: 'Prise en main à distance', libelle: 'Adresse de MeshCentral', exemple: 'https://mesh.exemple.org', depuis: '2.5.0',

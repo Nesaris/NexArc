@@ -171,6 +171,11 @@ export function ouvrirBase(dossier) {
       PRIMARY KEY(compte, parc_id));
   `);
   if (!db.prepare("SELECT 1 FROM pragma_table_info('taches') WHERE name = 'lot'").get()) db.exec('ALTER TABLE taches ADD COLUMN lot TEXT');
+  // Températures (2.15.0) : la principale (°C, NULL sans sonde), ses 24
+  // dernières valeurs et le détail des sondes du dernier rapport.
+  for (const [col, type] of [['temp', 'INTEGER'], ['temp_hist', 'TEXT'], ['temps', 'TEXT']]) {
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('machines') WHERE name = ?").get(col)) db.exec(`ALTER TABLE machines ADD COLUMN ${col} ${type}`);
+  }
   db.exec('CREATE INDEX IF NOT EXISTS taches_lot ON taches(lot)');
   // Les sites déjà portés par des postes deviennent des parcs ; une base neuve
   // en reçoit un, celui où l'inscription range un poste par défaut.
@@ -224,6 +229,7 @@ export class Parc {
     return {
       id: m.ref, host: m.host, ip: m.ip || '', site: m.site, os: m.os || '', oskind: m.oskind,
       role: m.role, online, risk: m.risk, cpu: m.cpu, ram: m.ram, disk: m.disk,
+      temp: m.temp ?? null, temp_hist: jsonOu(m.temp_hist, []), temps: jsonOu(m.temps, []),
       av: m.av, fw: m.fw, enc: m.enc, patch: m.patch, seen: m.last_report || null,
       hist: (() => { try { return JSON.parse(m.hist); } catch { return []; } })(),
       source: m.source, mesh_node: m.mesh_node || null,
@@ -523,3 +529,9 @@ export class Parc {
 }
 
 export { secondes };
+
+// Une colonne JSON relue ; la valeur par défaut si elle est vide ou abîmée.
+function jsonOu(texte, defaut) {
+  if (!texte) return defaut;
+  try { return JSON.parse(texte); } catch { return defaut; }
+}

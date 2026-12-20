@@ -169,6 +169,15 @@
       "advanced": true
     },
     {
+      "key": "NEXARC_ALERT_TEMP",
+      "label": "Alerte : surchauffe à partir de (°C, 0 = désactivée)",
+      "type": "number",
+      "default": 85,
+      "min": 0,
+      "max": 120,
+      "advanced": true
+    },
+    {
       "key": "NEXARC_MESH_URL",
       "label": "Serveur MeshCentral",
       "type": "string",

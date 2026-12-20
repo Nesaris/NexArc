@@ -149,7 +149,7 @@ export class BotTelegram {
   async statut(chat, arg) {
     if (!arg) return this.lister(chat);
     const m = await this.cible(chat, arg);
-    if (m) await this.envoyer(chat, this.ligne(m) + (m.cpu != null && m.source === 'agent' ? `\nCPU ${m.cpu} % · RAM ${m.ram} % · disk ${m.disk} %` : ''));
+    if (m) await this.envoyer(chat, this.ligne(m) + (m.cpu != null && m.source === 'agent' ? `\nCPU ${m.cpu} % · RAM ${m.ram} % · disk ${m.disk} %${m.temp != null ? ` · ${m.temp} °C` : ''}` : ''));
   }
 
   async geste_(chat, cmd, arg) {

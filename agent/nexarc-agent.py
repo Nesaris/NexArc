@@ -351,6 +351,171 @@ def encryption_state():
 _MAJ_EN_ATTENTE = [0]
 
 
+# Températures, en °C. « temps » : le détail des sondes (24 au plus) ;
+# « temp » : la valeur que la console affiche et surveille, la plus chaude
+# des sondes du processeur, sinon de la carte mère, sinon du GPU. Les
+# disques ont la leur dans l'inventaire (SMART). Sans sonde lisible (une VM,
+# un Mac Apple Silicon), rien ne part : la console affiche « — ».
+PUCES_CPU = ('coretemp', 'k10temp', 'zenpower', 'cpu_thermal', 'cpu-thermal', 'soc_thermal', 'x86_pkg_temp', 'cpu', 'tctl')
+PUCES_GPU = ('amdgpu', 'radeon', 'nouveau', 'nvidia', 'i915', 'gpu')
+PUCES_DISQUE = ('nvme', 'drivetemp')
+TEMP_WINDOWS = r'''
+$r = @()
+try { Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop | ForEach-Object {
+  $r += [pscustomobject]@{ name = ($_.InstanceName -replace '^.*\\', ''); c = [math]::Round($_.CurrentTemperature / 10 - 273.15, 1); crit = [math]::Round($_.CriticalTripPoint / 10 - 273.15, 1) } } } catch {}
+if (-not $r) { try { Get-CimInstance -ClassName Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction Stop | ForEach-Object {
+  $r += [pscustomobject]@{ name = ($_.Name -replace '^.*\\', ''); c = [math]::Round($_.HighPrecisionTemperature / 10 - 273.15, 1) } } } catch {} }
+ConvertTo-Json -Compress -InputObject @($r)
+'''
+
+
+def plausible(c):
+    return isinstance(c, (int, float)) and not isinstance(c, bool) and 0 < c < 130
+
+
+def sorte_de_puce(puce):
+    p = (puce or '').lower()
+    if p.startswith(PUCES_CPU) or 'cpu' in p or 'package' in p:
+        return 'cpu'
+    if p.startswith(PUCES_GPU) or 'gpu' in p:
+        return 'gpu'
+    if p.startswith(PUCES_DISQUE):
+        return 'disk'
+    return 'board'
+
+
+def sonde(nom, sorte, c, haut=None, crit=None):
+    s = {'name': str(nom)[:40], 'kind': sorte, 'c': round(float(c), 1)}
+    if plausible(haut):
+        s['high'] = round(float(haut), 1)
+    if isinstance(crit, (int, float)) and not isinstance(crit, bool) and 0 < crit < 200:
+        s['crit'] = round(float(crit), 1)
+    return s
+
+
+def analyser_psutil_temps(capteurs):
+    """psutil.sensors_temperatures() → sondes. Une puce à plusieurs sondes
+    sans libellé les numérote (acpitz 1, acpitz 2)."""
+    out = []
+    for puce, items in (capteurs or {}).items():
+        sorte = sorte_de_puce(puce)
+        for i, t in enumerate(items or []):
+            c = getattr(t, 'current', None)
+            if not plausible(c):
+                continue
+            libelle = (getattr(t, 'label', '') or '').strip()
+            if not libelle:
+                libelle = puce if len(items) == 1 else '%s %d' % (puce, i + 1)
+            elif sorte == 'cpu' and not libelle.lower().startswith(('package', 'core', 'tctl', 'tdie', 'tccd', 'cpu')):
+                libelle = '%s %s' % (puce, libelle)
+            out.append(sonde(libelle, sorte, c, getattr(t, 'high', None), getattr(t, 'critical', None)))
+    return out
+
+
+def analyser_thermal_zones(zones):
+    """[(type, millidegrés)] lus dans /sys/class/thermal, quand psutil n'a rien."""
+    out = []
+    for typ, brut in zones:
+        try:
+            c = int(str(brut).strip()) / 1000
+        except ValueError:
+            continue
+        if plausible(c):
+            out.append(sonde(typ or 'zone', sorte_de_puce(typ), c))
+    return out
+
+
+def analyser_temp_windows(texte):
+    try:
+        j = json.loads(texte)
+    except (ValueError, TypeError):
+        return []
+    if isinstance(j, dict):
+        j = [j]
+    out = []
+    for z in j if isinstance(j, list) else []:
+        if isinstance(z, dict) and plausible(z.get('c')):
+            sorte = sorte_de_puce(z.get('name'))
+            out.append(sonde(z.get('name') or 'zone', 'board' if sorte == 'disk' else sorte, z['c'], None, z.get('crit')))
+    return out
+
+
+def analyser_nvidia_smi(texte):
+    """nvidia-smi --query-gpu=name,temperature.gpu --format=csv,noheader,nounits"""
+    out = []
+    for ligne in (texte or '').splitlines():
+        nom, _, c = ligne.rpartition(',')
+        try:
+            c = float(c.strip())
+        except ValueError:
+            continue
+        if nom.strip() and plausible(c):
+            out.append(sonde(nom.strip(), 'gpu', c))
+    return out
+
+
+def analyser_powermetrics(texte):
+    """powermetrics --samplers smc (Mac Intel) : « CPU die temperature: 52.31 C »."""
+    out = []
+    for nom, sorte in (('CPU die', 'cpu'), ('GPU die', 'gpu')):
+        m = re.search(r'%s temperature:\s*([\d.]+)\s*C' % nom, texte or '')
+        if m and plausible(float(m.group(1))):
+            out.append(sonde(nom, sorte, float(m.group(1))))
+    return out
+
+
+def temp_principale(sondes):
+    for sorte in ('cpu', 'board', 'gpu'):
+        v = [s['c'] for s in sondes if s.get('kind') == sorte]
+        if v:
+            return int(round(max(v)))
+    return None
+
+
+def lire_temperatures():
+    sondes = []
+    if IS_WIN:
+        rc, out = run(POWERSHELL + [TEMP_WINDOWS], 30)
+        if rc == 0:
+            sondes = analyser_temp_windows(out)
+    elif IS_MAC:
+        rc, out = run(['powermetrics', '--samplers', 'smc', '-i', '1000', '-n', '1'], 15, ENV_C)
+        if rc == 0:
+            sondes = analyser_powermetrics(out)
+    else:
+        try:
+            sondes = analyser_psutil_temps(psutil.sensors_temperatures())
+        except (AttributeError, OSError):
+            sondes = []
+        if not sondes:
+            zones = []
+            for z in sorted(glob.glob('/sys/class/thermal/thermal_zone*')):
+                zones.append((lire(z + '/type').strip(), lire(z + '/temp')))
+            sondes = analyser_thermal_zones(zones)
+    nv = shutil.which('nvidia-smi')
+    if nv and not any(s['kind'] == 'gpu' and s['name'] != 'GPU die' for s in sondes):
+        rc, out = run([nv, '--query-gpu=name,temperature.gpu', '--format=csv,noheader,nounits'], 10, ENV_C)
+        if rc == 0:
+            sondes += analyser_nvidia_smi(out)
+    return sondes[:24]
+
+
+# Une lecture par minute au plus : sous Windows et macOS, elle lance un
+# processus ; entre deux, la dernière repart telle quelle.
+_TEMPS = {'at': 0, 'sondes': []}
+
+
+def temperatures():
+    if time.time() - _TEMPS['at'] >= 55:
+        try:
+            _TEMPS['sondes'] = lire_temperatures()
+        except Exception as e:  # noqa: BLE001 — une sonde qui casse ne bloque pas la remontée
+            journal('[nexarc-agent] températures :', e)
+            _TEMPS['sondes'] = []
+        _TEMPS['at'] = time.time()
+    return _TEMPS['sondes']
+
+
 def collect(site, name='', relais=False):
     p = {
         # Le nom d'hôte réel : le nom donné à l'inscription est déjà connu de la console.
@@ -361,6 +526,12 @@ def collect(site, name='', relais=False):
         'disk': disk_percent(), 'av': antivirus_state(), 'fw': firewall_state(), 'enc': encryption_state(),
         'patch': min(_MAJ_EN_ATTENTE[0], 999),
     }
+    sondes = temperatures()
+    if sondes:
+        p['temps'] = sondes
+        t = temp_principale(sondes)
+        if t is not None:
+            p['temp'] = t
     return p
 
 

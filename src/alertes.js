@@ -26,6 +26,7 @@ const REGLES = {
   risque: { sev: 'warn', libelle: 'Score de risque élevé' },
   'sante-disque': { sev: 'crit', libelle: 'Disque en défaut ou usé' },
   batterie: { sev: 'warn', libelle: 'Batterie usée' },
+  temperature: { sev: 'warn', libelle: 'Surchauffe' },
   materiel: { sev: 'info', libelle: 'Matériel modifié' },
 };
 
@@ -50,6 +51,14 @@ export class Alertes {
     etat.correctifs = (m.sec_depuis && now - m.sec_depuis > s.correctifsJours * 86400)
       ? `${m.sec_n || 0} correctif(s) de sécurité en attente depuis plus de ${s.correctifsJours} jour(s).` : null;
     etat.disque = m.disk >= s.disquePct ? `Disque rempli à ${m.disk} % (seuil ${s.disquePct} %).` : null;
+    // Surchauffe : ouverte au seuil, refermée 5 °C dessous (pas de
+    // battement autour du seuil). Sans sonde, la règle ne s'évalue pas.
+    if (s.tempC === 0) etat.temperature = null;
+    else if (Number.isInteger(m.temp)) {
+      const seuil = s.tempC ?? 85;
+      const ouverte = this.db.prepare("SELECT 1 FROM alertes WHERE machine_id = ? AND regle = 'temperature' AND etat = 'ouverte'").get(m.id);
+      etat.temperature = m.temp >= seuil || (ouverte && m.temp > seuil - 5) ? `Température à ${m.temp} °C (seuil ${seuil} °C).` : null;
+    }
     etat.risque = m.risk >= s.risque ? `Score de risque ${m.risk} (seuil ${s.risque}).` : null;
     // Santé du matériel, d'après le dernier inventaire détaillé.
     let inv = null; try { inv = m.inventory ? JSON.parse(m.inventory) : null; } catch { inv = null; }

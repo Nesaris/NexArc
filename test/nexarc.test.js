@@ -538,6 +538,36 @@ test('matériel détaillé : un changement de pièce est historisé, ouvre l\'al
   assert.equal(s.parc.db.prepare("SELECT COUNT(*) n FROM alertes a JOIN machines m ON m.id = a.machine_id WHERE m.host = 'poste-materiel' AND regle = 'sante-disque' AND etat = 'ouverte'").get().n, 0);
 });
 
+test('températures : sondes nettoyées, historique, alerte surchauffe avec hystérésis, moniteur seuil en °C', async () => {
+  const en = await enroler(membre, { hostname: 'poste-chaud' });
+  const envoyer = (temp, temps) => membre.req('POST', '/api/ingest', { hostname: 'poste-chaud', ip: '198.51.100.40', oskind: 'lin', cpu: 1, ram: 1, disk: 1, temp, temps }, { entetes: { 'x-agent-token': en.jeton }, origine: null });
+  const ouverte = () => s.parc.db.prepare("SELECT txt FROM alertes a JOIN machines m ON m.id = a.machine_id WHERE m.host = 'poste-chaud' AND regle = 'temperature' AND etat = 'ouverte'").get();
+  const sondes = [{ name: 'Package id 0', kind: 'cpu', c: 61.04, crit: 100 }, { name: 'x\u0007'.repeat(30), kind: 'four', c: 40 }, { name: 'faux', kind: 'cpu', c: 900 }];
+  assert.equal((await envoyer(61, sondes)).status, 200);
+  const ref = refMachineParHote('poste-chaud');
+  let m = (await lecteur.get('/api/state')).json.machines.find(x => x.id === ref);
+  assert.equal(m.temp, 61);
+  assert.deepEqual(m.temps.map(t => [t.name.length, t.kind, t.c]), [[12, 'cpu', 61], [30, 'board', 40]], 'caractères de contrôle ôtés, sorte inconnue → carte mère, valeur absurde écartée');
+  assert.equal(ouverte(), undefined);
+  assert.equal((await membre.req('POST', '/api/ingest', { hostname: 'poste-chaud', temp: 400 }, { entetes: { 'x-agent-token': en.jeton }, origine: null })).status, 400);
+  assert.equal((await envoyer(91, sondes)).status, 200);
+  assert.equal(ouverte().txt, 'Température à 91 °C (seuil 85 °C).');
+  assert.equal((await envoyer(82, sondes)).status, 200);
+  assert.ok(ouverte(), 'sous le seuil mais à moins de 5 °C : reste ouverte');
+  assert.equal((await envoyer(78, sondes)).status, 200);
+  assert.equal(ouverte(), undefined, 'refermée 5 °C dessous');
+  // Un agent sans sonde : plus de valeur, rien n'est jugé.
+  assert.equal((await envoyer(undefined, undefined)).status, 200);
+  m = (await lecteur.get('/api/state')).json.machines.find(x => x.id === ref);
+  assert.equal(m.temp, null);
+  assert.deepEqual(m.temp_hist, [61, 91, 82, 78]);
+  assert.deepEqual(m.temps, []);
+  const { parametres } = await import('../src/supervision.js');
+  assert.deepEqual(parametres('seuil', { mesure: 'temp', max: 95, minutes: 5 }), { mesure: 'temp', max: 95, minutes: 5 });
+  assert.equal(typeof parametres('seuil', { mesure: 'temp', max: 140, minutes: 5 }), 'string');
+  assert.equal(typeof parametres('seuil', { mesure: 'cpu', max: 120, minutes: 5 }), 'string');
+});
+
 test('parcs : créés par un membre, inscription rangée dans le parc choisi, renommés et supprimés vides par un administrateur', async () => {
   const cree = await membre.post('/api/parcs', { nom: 'Client Dupuis (VLAN 20)' });
   assert.equal(cree.status, 200, JSON.stringify(cree.json));

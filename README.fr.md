@@ -53,6 +53,11 @@ Quatre gammes d’interface au choix — SOMA, Console, Exploitation, Lavande �
   un système, un hôte), à intervalle ou à heure fixe. Une commande libre
   répétée suit les mêmes règles que la commande libre ; supprimer une
   automatisation revient à un administrateur.
+- **Températures** : sondes du processeur, de la carte mère, de la carte
+  graphique et des disques NVMe (Linux, Windows, Mac Intel, cartes NVIDIA), à
+  chaque remontée ; valeur et courbe sur la fiche, détail dans Composants, alerte
+  « Surchauffe » (85 °C par défaut, `NEXARC_ALERT_TEMP`) et seuils en °C en
+  Supervision.
 - **Alertes** dérivées de ce que les agents remontent : machine hors ligne,
   antivirus absent ou inactif, pare-feu inactif, disque non chiffré, correctifs
   de sécurité en attente, disque plein, score de risque. Une alerte par machine

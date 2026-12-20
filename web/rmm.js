@@ -18,7 +18,7 @@ const CATS = { securite: 'Sécurité', systeme: 'Système', applications: 'Appli
 const APPRO = { auto: 'Automatique', securite: 'Sécurité seulement', manuelle: 'Manuelle' };
 const STATUTS = { attente: ['À décider', 'warn'], approuvee: ['Approuvée', 'ok'], refusee: ['Refusée', 'held'] };
 const LANGAGES = { powershell: 'PowerShell', cmd: 'Invite de commandes', bash: 'Bash', sh: 'sh', python: 'Python' };
-const TYPES_MON = { service: 'Service', processus: 'Processus', journal: 'Journal d\'événements', volume: 'Volume', seuil: 'Seuil (CPU, mémoire, disque)' };
+const TYPES_MON = { service: 'Service', processus: 'Processus', journal: 'Journal d\'événements', volume: 'Volume', seuil: 'Seuil (CPU, mémoire, disque, température)' };
 const SEV = { info: ['Info', 'idle'], warn: ['Attention', 'warn'], crit: ['Critique', 'held'] };
 const deux = n => String(n).padStart(2, '0');
 const octets = n => n == null ? '' : n < 1024 ? `${n} o` : n < 1048576 ? `${(n / 1024).toFixed(1)} Ko` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} Mo` : `${(n / 1073741824).toFixed(1)} Go`;
@@ -278,7 +278,7 @@ export function creerRmm({ api, E, admin, peutAgir, aller, ageDe, champParc, cib
     const resume = m => {
       const p = m.params;
       return { service: `service ${p.nom}`, processus: `processus ${p.nom}${p.absent ? ' (doit être absent)' : ''}`, journal: `${p.journal}, ${p.niveau}${p.ids ? ` (ID ${p.ids})` : ''}${p.source ? `, source ${p.source}` : ''} : ${p.seuil}+ en ${p.minutes} min`,
-        volume: `${p.chemin} au-delà de ${p.max} %`, seuil: `${{ cpu: 'processeur', ram: 'mémoire', disk: 'disque' }[p.mesure]} au-delà de ${p.max} %${p.minutes ? ` pendant ${p.minutes} min` : ''}` }[m.type];
+        volume: `${p.chemin} au-delà de ${p.max} %`, seuil: `${{ cpu: 'processeur', ram: 'mémoire', disk: 'disque', temp: 'température' }[p.mesure]} au-delà de ${p.max} ${p.mesure === 'temp' ? '°C' : '%'}${p.minutes ? ` pendant ${p.minutes} min` : ''}` }[m.type];
     };
     const ligne = m => {
       const acts = admin ? [
@@ -317,16 +317,24 @@ export function creerRmm({ api, E, admin, peutAgir, aller, ageDe, champParc, cib
         minutes: h('input', { class: 'field', type: 'number', min: 0, max: 1440, value: p.minutes ?? (v.type === 'seuil' ? 10 : 60) }),
         chemin: h('input', { class: 'field mono', value: p.chemin || '', placeholder: 'C:\\ ou /var' }),
         max: h('input', { class: 'field', type: 'number', min: 1, max: 100, value: p.max || 90 }),
-        mesure: h('select', { class: 'field' }, [['cpu', 'Processeur'], ['ram', 'Mémoire'], ['disk', 'Disque système']].map(([k, t]) => h('option', { value: k, text: t, selected: k === p.mesure }))),
+        mesure: h('select', { class: 'field' }, [['cpu', 'Processeur'], ['ram', 'Mémoire'], ['disk', 'Disque système'], ['temp', 'Température (°C)']].map(([k, t]) => h('option', { value: k, text: t, selected: k === p.mesure }))),
       };
       const montrer = () => zone.replaceChildren(...({
         service: [libelle('Nom du service', f.nom, 'Windows : nom court (Spooler). Linux : unité systemd (nginx). macOS : libellé launchd.')],
         processus: [libelle('Nom du processus', f.nom), h('label', { class: 'chk mt9' }, f.absent, 'Alerter s\'il tourne (au lieu de s\'il manque)')],
         journal: [h('div', { class: 'row2 mt9' }, f.journal, f.niveau), h('div', { class: 'row2 mt9' }, f.ids, f.source), h('div', { class: 'row2 mt9' }, libelle('Alerter à partir de (événements)', f.seuil), libelle('Sur les dernières (minutes)', f.minutes))],
         volume: [h('div', { class: 'row2 mt9' }, libelle('Volume', f.chemin), libelle('Alerter au-delà de (%)', f.max))],
-        seuil: [h('div', { class: 'row2 mt9' }, f.mesure, libelle('Au-delà de (%)', f.max)), libelle('Pendant au moins (minutes)', f.minutes)],
+        seuil: [h('div', { class: 'row2 mt9' }, f.mesure, libelle(f.mesure.value === 'temp' ? 'Au-delà de (°C)' : 'Au-delà de (%)', f.max)), libelle('Pendant au moins (minutes)', f.minutes)],
       }[type.value]));
       type.addEventListener('change', () => { if (type.value === 'seuil' && !m) f.minutes.value = 10; montrer(); });
+      // Température : un seuil en °C (jusqu'à 130), 85 par défaut.
+      f.mesure.addEventListener('change', () => {
+        const temp = f.mesure.value === 'temp';
+        f.max.max = temp ? 130 : 100;
+        if (!m) f.max.value = temp ? 85 : 90;
+        montrer();
+      });
+      if (p.mesure === 'temp') f.max.max = 130;
       montrer();
       const err = h('p', { class: 'erreur', role: 'alert' });
       const ok = await dialogue({ titre: m ? `Modifier « ${m.nom} »` : 'Nouveau moniteur', large: true, contenu: [nom, h('div', { class: 'row2 mt9' }, type, sev), zone, cible.el, err],
