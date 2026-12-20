@@ -1,5 +1,14 @@
 [
   {
+    "version": "2.15.0",
+    "date": "2026-12-20",
+    "points": [
+      "Températures : l’agent relève les sondes de chaque poste (processeur, carte mère, carte graphique, disques NVMe), sous Linux, Windows, macOS Intel et avec les cartes NVIDIA, à chaque rapport.",
+      "Sur la fiche, une carte Température avec sa courbe ; le détail des sondes dans l’onglet Composants ; une colonne Température dans la liste des postes.",
+      "Alerte « Surchauffe » au-delà de 85 °C (réglable, 0 pour la couper), refermée 5 °C plus bas, et seuil en °C dans Supervision. Un poste sans sonde lisible (machine virtuelle, Mac Apple Silicon) affiche « — »."
+    ]
+  },
+  {
     "version": "2.14.0",
     "date": "2026-12-19",
     "points": [
