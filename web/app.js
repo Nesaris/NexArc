@@ -42,7 +42,9 @@ function logoTexte(hauteur = 20) {
 appliquerTheme();
 const SERVICE = 'NEXARC';
 const api = new Api({ surDeconnexion: () => location.reload() });
+import { updateNotice } from '/socle/updates.js';
 const etat = await porte({ api, service: SERVICE, marque: logoMarque(20), sousTitre: 'supervision du parc' });
+const updates = etat.session.compte.role === 'admin' ? updateNotice('/api/compte/update', etat.session.compte.identifiant) : null;
 const moi = etat.session.compte;
 const admin = moi.role === 'admin';
 const peutAgir = moi.role !== 'lecture';
@@ -138,6 +140,7 @@ const app = h('div', { class: 'app nx' },
       h('button', { class: 'ghost', type: 'button', title: 'Se déconnecter', 'aria-label': 'Se déconnecter', onclick: async () => { await api.post('/api/compte/deconnexion'); location.reload(); } }, icone('sortie', 15)))),
   h('div', { class: 'voile-rail', onclick: () => app.classList.remove('menu-ouvert') }),
   h('main', { class: 'main' },
+    updates?.bar,
     h('header', { class: 'top' },
       h('button', { class: 'ghost menu', type: 'button', 'aria-label': 'Menu', onclick: () => app.classList.toggle('menu-ouvert') }, icone('menu')),
       h('div', { class: 'nx-crumb' }, h('span', { text: 'NEXARC / ' }), crumb),
@@ -847,6 +850,7 @@ async function pageReglages() {
   }
   return h('div', { class: 'page' },
     h('div', { class: 'headrow' }, h('div', {}, h('h1', { class: 'title', text: 'Réglages' }), h('p', { class: 'lede', text: 'Configuration de cette instance. Le compte et la sécurité sont dans la page Sécurité.' }))),
+    updates?.settings,
     h('div', { class: 'grille' },
       h('div', { class: 'card' }, h('header', {}, h('h2', { text: 'Supervision' })), h('div', { class: 'cardbody' }, kv('Intervalle de collecte', s.collect_interval + ' s'), kv('Hors ligne après', s.offline_after + ' s'), kv('Agents réels enrôlés', String(s.real_agents)), kv('Commande libre', s.exec ? 'activée' : 'désactivée'))),
       h('div', { class: 'card' }, h('header', {}, h('h2', { text: 'Seuils des alertes' }), h('span', { class: 'note', text: 'NEXARC_ALERT_*' })), h('div', { class: 'cardbody' },
