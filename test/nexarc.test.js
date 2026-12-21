@@ -127,6 +127,15 @@ test('en-têtes de sécurité, nonce, health anonyme minimal, pas de page de doc
   }
 });
 
+test('assistant: session required, read-only plans contain no inventory', async () => {
+  const question = 'Postes Windows hors ligne';
+  assert.notEqual((await s.client().post('/api/assistant', { question })).status, 200);
+  assert.equal((await lecteur.post('/api/assistant', { question })).status, 403);
+  const r = await membre.post('/api/assistant', { question });
+  assert.deepEqual(r.json, { page: 'machines', filters: ['offline', 'windows'], search: '', model: false });
+  assert.equal((await membre.post('/api/assistant', { question: '' })).status, 400);
+});
+
 test('derrière un relais HTTPS déclaré : HSTS, cookie __Host- sécurisé, et la même session ouvre les WebSockets', async () => {
   const relaye = await lancer(fs.mkdtempSync(path.join(os.tmpdir(), 'nexarc-r-')), { SOCLE_PROXYS: '127.0.0.1/32' });
   try {
@@ -182,7 +191,7 @@ test('autorisation : chaque route balayée sans session, en lecture seule et en 
   }
   assert.deepEqual(sansRole, [], 'chaque route non publique déclare son rôle');
   assert.deepEqual(ecarts, []);
-  assert.equal(balayees, 71, 'routes non publiques balayées');
+  assert.equal(balayees, 72, 'routes non publiques balayées');
   // Les seules routes sans session : la sonde de santé, et ce qu'un agent
   // appelle avec son code d'inscription ou son jeton (vérifiés dans la route).
   const publiques = s.api.routeur.routes.filter(r => r.options?.public).map(r => `${r.methode} ${cheminDe(r)}`).sort();

@@ -3,7 +3,7 @@
   "manifestVersion": 1,
   "id": "nexarc",
   "name": "NEXARC",
-  "version": "2.15.1",
+  "version": "2.16.0",
   "description": "Le parc sous les yeux : agents d'inventaire, tâches distantes, correctifs, consoles intégrées et réveil des machines — auto-hébergé, sur le socle commun.",
   "icon": "shield",
   "repository": "https://github.com/CodexX64/nexarc",
@@ -57,10 +57,22 @@
   },
   "config": [
     {
+      "key": "IA_MODELE",
+      "label": "Assistant model",
+      "type": "select",
+      "optionsFrom": {
+        "from": { "capability": "llm.chat" },
+        "method": "GET",
+        "path": "/api/tags",
+        "select": "$.models",
+        "map": { "value": "$.name", "label": "$.name" }
+      }
+    },
+    {
       "key": "IMAGE_TAG",
       "label": "Version de l'image",
       "type": "string",
-      "default": "2.15.1",
+      "default": "2.16.0",
       "help": "Étiquette de l'image publiée sur ghcr.io."
     },
     {
@@ -415,6 +427,7 @@
     ],
     "requires": [],
     "accepts": [
+      "llm.chat",
       "memory.learn",
       "network.wake"
     ]

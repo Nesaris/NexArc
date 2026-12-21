@@ -30,6 +30,9 @@ services:
         max-size: "10m"
         max-file: "5"
     environment:
+      IA_URL: "{{provider.llm.chat.url}}"
+      IA_MODELE: "{{config.IA_MODELE}}"
+      IA_MODELE_DEFAUT: "{{provider.llm.chat.config.DEFAULT_MODEL}}"
       PORT: "8090"
       DATA_DIR: /data
       # Jeton de service du Hub : ouvre l'API (état, tâches, réveils), jamais les

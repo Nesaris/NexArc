@@ -8,6 +8,7 @@ import {
   toast, confirmer, dialogue, feuille, ajouterPictos,
 } from '/socle/compte.js';
 import { installerDisposition } from '/socle/disposition.js';
+import { assistant, selection, description } from './assistant.js';
 
 // Les logos de NEXARC, dans la couleur du texte (mêmes tracés que le dossier
 // Logo) : la marque seule pour les tuiles et l'écran de connexion, le logo
@@ -143,7 +144,7 @@ const app = h('div', { class: 'app nx' },
       h('button', { class: 'nx-cmd', type: 'button', 'aria-label': 'Rechercher un poste', onclick: () => chercher() }, icone('loupe', 15), h('span', { text: 'Rechercher un poste ou une adresse' }), h('kbd', { text: 'Ctrl K' })),
       h('div', { class: 'topright' },
         h('button', { class: 'ghost nx-cmd-m', type: 'button', 'aria-label': 'Rechercher', onclick: () => chercher() }, icone('loupe')),
-        basculeTheme(), cloche,
+        peutAgir ? assistant({ h, api, E, navs, aller }) : null, basculeTheme(), cloche,
         h('div', { class: 'who', title: moi.identifiant, text: initiales }))),
     stage));
 document.body.append(app);
@@ -183,7 +184,8 @@ function chercher() {
 
 // Pages hors du rail : la fiche d'un poste (sous Postes), celle d'un parc (sous Parcs).
 const SOUS_PAGES = { detail: { rail: 'machines', rendre: ref => pageDetail(ref) }, parc: { rail: 'parcs', rendre: ref => pageParc(ref) } };
-async function aller(k, { ref } = {}) {
+async function aller(k, { ref, plan } = {}) {
+  E.plan = plan;
   // Une sous-page ne retombe pas sur le tableau de bord.
   if (!SOUS_PAGES[k] && !PAGES[k]) k = 'over';
   const sous = SOUS_PAGES[k];
@@ -252,6 +254,7 @@ function ligneMachine(m, avecOs) {
     h('td', { class: 'cache-s' }, h('div', { class: 'risk ' + classeRisque(m.risk) }, h('div', { class: 'rail2' }, jauge), h('b', { text: String(m.risk) }))),
     h('td', {}, tagEtat(m)));
   tr.addEventListener('click', () => aller('detail', { ref: m.id }));
+  if (E.plan && (m.risk >= 75 || (m.online && m.temp >= 85))) tr.classList.add('nx-risk-row');
   return tr;
 }
 
@@ -692,23 +695,27 @@ function champParc(depart, { surChange = () => {} } = {}) {
 }
 
 async function pageMachines() {
+  let plan = E.plan;
+  const reset = h('button', { type: 'button', class: 'btn sm nx-reset', text: plan ? description(plan) + ' ×' : '', hidden: !plan,
+    onclick: () => { E.filtre = 'all'; aller('machines'); } });
   const filtres = [['all', 'Tous'], ['online', 'En ligne'], ['offline', 'Hors ligne'], ['warn', 'En alerte']];
   const chips = h('div', { class: 'views' });
   const corps = h('tbody', {});
   const compte = h('span', { class: 'grow dim' });
   const q = h('input', { class: 'field fld-sm', type: 'search', placeholder: 'Chercher un poste, une IP, un parc' });
   const peindre = () => {
-    let list = E.machines.slice();
+    let list = selection(E.machines, plan);
     if (E.filtre === 'online') list = list.filter(m => m.online);
     else if (E.filtre === 'offline') list = list.filter(m => !m.online);
     else if (E.filtre === 'warn') list = list.filter(m => m.risk >= 75);
     const t = q.value.toLowerCase().trim();
     if (t) list = list.filter(m => m.host.toLowerCase().includes(t) || (m.ip || '').includes(t) || m.site.toLowerCase().includes(t));
-    list.sort((a, b) => b.risk - a.risk);
+    if (!plan) list.sort((a, b) => b.risk - a.risk);
     corps.replaceChildren(...(list.length ? list.map(m => ligneMachine(m, true)) : [h('tr', {}, h('td', { colspan: 6, class: 'vide', text: 'Aucun poste.' }))]));
     compte.textContent = `${list.length} poste${list.length > 1 ? 's' : ''}`;
   };
   chips.replaceChildren(...filtres.map(([k, l]) => h('button', { class: 'view' + (E.filtre === k ? ' on' : ''), type: 'button', text: l, onclick: () => { E.filtre = k; [...chips.children].forEach(c => c.classList.toggle('on', c.textContent === l)); peindre(); } })));
+  if (plan) chips.addEventListener('click', e => { if (e.target.closest('button')) { plan = E.plan = null; reset.hidden = true; } }, true);
   q.addEventListener('input', peindre);
   peindre();
   return h('div', { class: 'page' },
@@ -717,7 +724,7 @@ async function pageMachines() {
         // Les agents dont le code diffère de celui que NEXARC distribue (ou d'avant le canal).
         admin && aMettreAJour().length ? h('button', { class: 'btn', type: 'button', onclick: () => majAgents() }, icone('correctif', 15), `Mettre à jour les agents (${aMettreAJour().length})`) : null,
         peutAgir ? h('button', { class: 'btn solid', type: 'button', onclick: () => dialogueInscription(false) }, icone('plus', 15), 'Ajouter un poste') : null)),
-    h('div', { class: 'card' }, h('div', { class: 'pad rowline' }, chips, q, compte),
+    h('div', { class: 'card' }, reset, h('div', { class: 'pad rowline' }, chips, q, compte),
       h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', { text: 'Poste' }), h('th', { class: 'cache-m', text: 'Parc' }), h('th', { class: 'cache-l', text: 'Système' }), h('th', { class: 'cache-l', text: 'CPU' }), h('th', { class: 'cache-l', text: 'Temp.' }), h('th', { class: 'cache-s', text: 'Risque' }), h('th', { text: 'État' }))), corps))));
 }
 

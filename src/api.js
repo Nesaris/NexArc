@@ -4,6 +4,7 @@
 // et son autorisation vérifiée. Les actions sensibles (secrets d'appareil,
 // commande libre, suppression) exigent le rôle admin et un renfort récent.
 import crypto from 'node:crypto';
+import { orienter } from './assistant.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ErreurHttp, Routeur, Debit, lireCorps, valider, repondreJson, egal, Frappes, FRAPPE_MAX } from '../socle/src/index.js';
@@ -180,6 +181,15 @@ export function creerApi({ socle, cfg, db, parc, agents, alertes, taches, synaps
   r.get('/api/health', ctx => repondreJson(ctx.res, 200, { ok: true }), { public: true });
 
   r.get('/api/state', ctx => { if (!estLecteur(ctx)) session(ctx); return etatParc(ctx); }, { hub: true, role: 'lecture' });
+  const debitAssistant = new Debit({ max: 12 });
+  r.post('/api/assistant', async ctx => {
+    session(ctx, { role: 'membre' });
+    if (!debitAssistant.prendre(ctx.ip)) throw new ErreurHttp(429, 'Trop de demandes.');
+    const b = await lireCorps(ctx.req, { limite: 4096 });
+    const q = typeof b?.question === 'string' ? b.question.trim() : '';
+    if (!q || q.length > 500) throw new ErreurHttp(400, 'Question invalide.');
+    return orienter(q, cfg);
+  }, { role: 'membre' });
   r.get('/api/summary', ctx => { if (!estLecteur(ctx)) session(ctx); return parc.resume(acces.visibles(ctx.session)); }, { hub: true, role: 'lecture' });
   r.get('/api/tendances', ctx => { if (!estLecteur(ctx)) session(ctx); return parc.tendances(ctx.q.jours, acces.visibles(ctx.session)); }, { hub: true, role: 'lecture', requete: S.requeteTendances });
   r.post('/api/collect', ctx => { session(ctx, { role: 'membre' }); for (const l of agents.collecter()) flux.pousser({ t: 'flux', ...l }); return etatParc(ctx); }, { role: 'membre' });

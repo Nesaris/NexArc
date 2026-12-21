@@ -604,3 +604,9 @@ html[data-gamme="soma"][data-theme="dark"] .nx-card{background:linear-gradient(1
 @media (min-width:561px){.page>.headrow{align-items:flex-start}.page>.headrow>.actions{margin-top:-2px}}
 .page>.btn.flat:first-child{padding-left:0;margin-left:-3px;padding-right:4px;height:28px;margin-top:-6px}
 .page>.btn.flat:first-child:hover{background:none;color:var(--ink)}
+.nx-assistant:not([hidden]){position:fixed;z-index:80;right:12px;top:72px;width:min(355px,calc(100vw - 24px));display:grid;gap:14px;padding:18px;max-height:75vh;overflow:auto;overflow-wrap:anywhere;background:var(--surface)}
+.nx-pointer{position:fixed;z-index:90;pointer-events:none;background:var(--accent);color:white;padding:5px 9px;border-radius:0 12px 12px;font-weight:700;animation:nx-point .45s ease-out}
+@keyframes nx-point{from{transform:translate(24px,16px);opacity:0}}
+.nx-reset:not([hidden]){margin:12px;max-width:calc(100% - 24px);white-space:normal;overflow-wrap:anywhere}
+.nx-assistant[hidden],.nx-assistant [hidden],.nx-reset[hidden]{display:none}
+.nx-risk-row>td:first-child{box-shadow:inset 3px 0 var(--alarm);color:var(--alarm)}

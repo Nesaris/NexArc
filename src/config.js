@@ -8,6 +8,9 @@ import { lireConfig } from '../socle/src/index.js';
 export const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
 export const SPEC_NEXARC = {
+  iaUrl: { env: 'IA_URL', type: 'url' },
+  iaModele: { env: 'IA_MODELE', type: 'chaine' },
+  iaDefaut: { env: 'IA_MODELE_DEFAUT', type: 'chaine' },
   port: { env: 'PORT', type: 'entier', min: 0, max: 65535, defaut: 8090 },
   hote: { env: 'HOTE', type: 'chaine', defaut: '0.0.0.0' },
   donnees: { env: 'DATA_DIR', type: 'chaine', defaut: '/app/data' },
